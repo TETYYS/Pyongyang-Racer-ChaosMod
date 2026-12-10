@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chaos Vote Overlay</title>
+<!--
+  Stream overlay for the chaos mod. Shows the current vote, timer and active effects.
+
+  Two ways to use it:
+   1. "Open overlay window" on the game page -> capture this window in OBS
+      (Window Capture). Uses BroadcastChannel, so it must be the same browser.
+   2. OBS Browser Source with ?obs=ws://127.0.0.1:4455&pw=PASSWORD
+      (copy the ready-made URL from the game page). Transparent background.
+
+  Optional URL parameters:
+    bg=00ff00     solid background colour (hex) instead of transparent, e.g. for chroma key
+    show=votes,timer   which parts to show (default: votes,timer; add "active" to list active effects)
+    scale=1.25    size multiplier
+    accent=f2a900 accent colour (hex)
+-->
+<style>
+  :root {
+    --text: #ffffff;
+    --cv-accent: #f2a900;
+    --cv-row: rgba(0, 0, 0, .55);
+    --card: rgba(16, 18, 22, .78);
+  }
+  html, body { margin: 0; background: transparent; }
+  body {
+    color: var(--text);
+    font: 600 16px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    text-shadow: 0 1px 2px rgba(0,0,0,.7);
+    padding: 12px;
+  }
+  .card {
+    background: var(--card); border-radius: 10px; padding: 12px 14px 12px;
+    max-width: 420px; position: relative; overflow: hidden;
+  }
+  .card[hidden] { display: none; }
+  .timer { position: absolute; left: 0; right: 0; top: 0; height: 5px; background: rgba(255,255,255,.12); }
+  .timer span { display: block; height: 100%; width: 0; background: var(--cv-accent); }
+  .timer.paused span { background: #888; }
+  .section + .section { margin-top: 10px; }
+  .heading { font-size: .75em; text-transform: uppercase; letter-spacing: .08em; opacity: .7; margin-bottom: 4px; }
+  .waiting { font-weight: 400; opacity: .8; font-size: 14px; }
+  .cv-option { font-size: 1em; }
+</style>
+</head>
+<body>
+<div class="card" id="card" hidden>
+  <div class="timer" id="timer"><span></span></div>
+  <div class="section" id="votes"></div>
+  <div class="section" id="active-wrap">
+    <div class="heading">Active</div>
+    <div id="active"></div>
+  </div>
+</div>
+<div class="waiting" id="waiting" hidden></div>
+
+<script type="module">
+  import { votesHtml, activeHtml, cycleFraction, VIEW_CSS } from "./chaos/view.js";
+  import { ObsSocket, CHANNEL_NAME } from "./chaos/sync.js";
+
+  const style = document.createElement("style");
+  style.textContent = VIEW_CSS;
+  document.head.appendChild(style);
+
+  const params = new URLSearchParams(location.search);
+  const hex = (v) => /^[0-9a-f]{3,8}$/i.test(v || "") ? "#" + v : null;
+  if (hex(params.get("bg"))) {
+    document.documentElement.style.background = hex(params.get("bg"));
+    document.body.style.background = hex(params.get("bg"));
+  }
+  if (hex(params.get("accent"))) document.documentElement.style.setProperty("--cv-accent", hex(params.get("accent")));
+  const scale = Number(params.get("scale"));
+  if (scale > 0) document.body.style.zoom = scale;
+  const show = new Set((params.get("show") || "votes,timer").split(","));
+
+  const el = {
+    card: document.getElementById("card"),
+    timer: document.getElementById("timer"),
+    votes: document.getElementById("votes"),
+    active: document.getElementById("active"),
+    activeWrap: document.getElementById("active-wrap"),
+    waiting: document.getElementById("waiting"),
+  };
+  el.timer.hidden = !show.has("timer");
+  el.votes.hidden = !show.has("votes");
+
+  let state = null;
+  let lastMessage = 0;
+  let status = "Waiting for the game page…";
+
+  function receive(s) {
+    lastMessage = Date.now();
+    state = s && !s.offline ? s : null;
+    if (s && s.offline) status = "The game page was closed.";
+  }
+
+  // 1) same-browser transport
+  if ("BroadcastChannel" in window) {
+    new BroadcastChannel(CHANNEL_NAME).onmessage = (e) => receive(e.data);
+  }
+
+  // 2) OBS WebSocket transport
+  const obsUrl = params.get("obs");
+  if (obsUrl) {
+    const obs = new ObsSocket({ url: obsUrl, password: params.get("pw") || "", subscribe: true });
+    obs.addEventListener("state", (e) => receive(e.detail));
+    obs.addEventListener("status", (e) => {
+      const d = e.detail;
+      if (d.status === "connected") status = "Connected to OBS – waiting for the game page…";
+      else status = "OBS WebSocket: " + d.status + (d.detail ? " (" + d.detail + ")" : "");
+    });
+    obs.connect();
+  }
+
+  // Inside OBS keep it invisible until there's something to show; in a normal
+  // browser window explain what's going on.
+  const inObs = !!window.obsstudio;
+
+  function render() {
+    const stale = Date.now() - lastMessage > 5000;
+    const s = stale ? null : state;
+    el.card.hidden = !s;
+    el.waiting.hidden = !!s || inObs;
+    if (!s) {
+      el.waiting.textContent = status;
+    } else {
+      el.timer.querySelector("span").style.width = (cycleFraction(s) * 100).toFixed(2) + "%";
+      el.timer.classList.toggle("paused", !s.running);
+      if (show.has("votes")) el.votes.innerHTML = votesHtml(s);
+      const act = show.has("active") ? activeHtml(s) : "";
+      el.active.innerHTML = act;
+      el.activeWrap.hidden = !act;
+    }
+    requestAnimationFrame(render);
+  }
+  requestAnimationFrame(render);
+</script>
+</body>
+</html>

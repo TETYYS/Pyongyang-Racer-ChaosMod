@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pyongyang Racer Chaos</title>
+<style>
+  :root {
+    --bg: #14161a;
+    --panel: #1d2026;
+    --text: #e8e6e1;
+    --muted: #9a9fa8;
+    --accent: #f2a900;
+    --border: #2c3038;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --bad: #f85149;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #eceae5;
+      --panel: #ffffff;
+      --text: #1d1f23;
+      --muted: #5d636d;
+      --accent: #b37a00;
+      --border: #d6d3cc;
+      --ok: #1a7f37;
+      --warn: #9a6700;
+      --bad: #cf222e;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px;
+  }
+  .chaos-panel { width: 100%; max-width: 760px; }
+  #stage {
+    /* width is set by the drag handle (and remembered); never wider than the page */
+    width: min(var(--stage-w, 760px), 100%);
+    aspect-ratio: 760 / 500;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    position: relative;
+    container-type: inline-size; /* HUD text scales with the player (cqw) */
+  }
+  /* fullscreen: biggest 760:500 rectangle that fits the screen, centred on black */
+  #stage-wrap { display: contents; }
+  #stage-wrap:fullscreen { display: flex; align-items: center; justify-content: center; background: #000; }
+  #stage-wrap:fullscreen #stage {
+    width: min(100vw, 100vh * 760 / 500); height: min(100vh, 100vw * 500 / 760);
+    aspect-ratio: auto; border: 0; border-radius: 0;
+  }
+  #stage-wrap:fullscreen #stage-grip { display: none; }
+  #stage-fs {
+    position: absolute; left: 6px; bottom: 6px; z-index: 6; width: 26px; height: 26px; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.55); color: #fff; border: 1px solid rgba(255,255,255,.35); border-radius: 4px;
+    opacity: 0; transition: opacity .15s;
+  }
+  #stage:hover #stage-fs, #stage-fs:focus-visible { opacity: .85; }
+  #stage-fs:hover { opacity: 1; border-color: var(--accent); }
+  #stage ruffle-player { width: 100%; height: 100%; display: block; }
+  #stage-grip {
+    position: absolute; right: 0; bottom: 0; width: 22px; height: 22px; z-index: 6;
+    cursor: nwse-resize; touch-action: none; opacity: .45;
+    background: linear-gradient(135deg, transparent 50%, #fff 50%, #fff 58%, transparent 58%,
+                transparent 68%, #fff 68%, #fff 76%, transparent 76%);
+  }
+  #stage-grip:hover, #stage.resizing #stage-grip { opacity: .95; }
+  #stage.resizing ruffle-player { pointer-events: none; }
+  .msg {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    text-align: center; padding: 24px; color: #e8e6e1; gap: 8px;
+  }
+  .msg code { background: #2c3038; padding: 2px 6px; border-radius: 4px; }
+  /* ---- HUD over the game (always dark: it sits on the game picture) ---- */
+  .chaos-hud {
+    position: absolute; inset: 0; pointer-events: none; z-index: 5;
+    color: #fff; font-size: max(8px, 1.15cqw); line-height: 1.3;
+    text-shadow: 0 1px 2px rgba(0,0,0,.8);
+    --cv-accent: #f2a900; --cv-row: rgba(0,0,0,.55);
+  }
+  .hud-timer { position: absolute; left: 0; right: 0; top: 0; height: 5px; background: rgba(0,0,0,.45); }
+  .hud-timer span { display: block; height: 100%; width: 0; background: var(--cv-accent); }
+  .hud-timer.paused span { background: #888; }
+  /* just below the game's minimap (top-left, ends ~45% down) */
+  .hud-votes { position: absolute; left: 8px; top: 47%; width: min(19em, 36%); }
+  .hud-votes:empty { display: none; }
+  /* below the game's race timer (top-right); % keeps it clear at any player size */
+  .hud-active { position: absolute; right: 8px; top: 20%; width: min(15em, 34%); }
+  .chaos-hud .cv-options { gap: 3px; }
+  .chaos-hud .cv-option { padding: .25em .5em; gap: .5em; border-radius: 5px; }
+  .chaos-hud .cv-title { margin-bottom: 3px; }
+  .chaos-hud .cv-active { padding: .2em .5em .35em; margin-bottom: 3px; border-radius: 5px; }
+  .hud-toast {
+    position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%);
+    font-size: clamp(18px, 4.5cqw, 64px); font-weight: 800; letter-spacing: .02em;
+    color: var(--cv-accent); text-align: center; opacity: 0; white-space: nowrap;
+    text-shadow: 0 2px 6px rgba(0,0,0,.9);
+  }
+  .hud-toast.show { animation: toast 2.6s ease-out forwards; }
+  @keyframes toast {
+    0% { opacity: 0; transform: translate(-50%, -50%) scale(.7); }
+    10% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
+    20% { transform: translate(-50%, -50%) scale(1); }
+    80% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* ---- settings panel ---- */
+  .settings-section {
+    margin-top: 18px; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 14px 16px 16px;
+  }
+  .settings-section > summary { font-size: 15px; font-weight: 600; cursor: pointer; user-select: none; }
+  .settings-section[open] > summary { margin-bottom: 10px; }
+  .settings-section h2 { font-size: 15px; margin: 0 0 10px; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+    border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; color: var(--muted);
+  }
+  .chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .chip[data-state="connected"]::before { background: var(--ok); }
+  .chip[data-state="connecting"]::before { background: var(--warn); }
+  .chip[data-state="error"]::before { background: var(--bad); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  fieldset { border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 8px 12px 12px; min-width: 0; }
+  legend { font-size: 12px; color: var(--muted); padding: 0 4px; }
+  label { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; margin: 6px 0; }
+  label.check { justify-content: flex-start; }
+  input[type="text"], input[type="number"], input[type="password"], input[type="url"], select {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px;
+    padding: 4px 6px; font: inherit; font-size: 13px; min-width: 0;
+  }
+  input[type="number"] { width: 72px; }
+  label > input[type="text"], label > input[type="password"], label > input[type="url"] { flex: 1; }
+  button {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px;
+    padding: 4px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  .twitch-only { display: none; }
+  .mode-twitch .twitch-only { display: block; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td { padding: 6px 6px; border-top: 1px solid var(--border); vertical-align: top; }
+  td.num { white-space: nowrap; color: var(--muted); }
+  .overlay-url { display: flex; gap: 6px; margin-top: 6px; }
+  .overlay-url input { flex: 1; }
+  [data-flash] { color: var(--ok); font-size: 12px; }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+<div id="stage">
+  <div class="chaos-hud" id="chaos-hud"></div>
+  <button type="button" id="stage-fs" data-action="fullscreen" title="Fullscreen (Esc to exit)" aria-label="Fullscreen">
+    <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M1 5V1h4M9 1h4v4M13 9v4H9M5 13H1V9"/></svg>
+  </button>
+  <div id="stage-grip" title="Drag to resize (double-click to reset)"></div>
+</div>
+</div>
+
+<div class="chaos-panel" id="chaos-panel" hidden>
+<details class="settings-section">
+  <summary>Voting settings</summary>
+  <div class="row">
+    <span class="chip twitch-only" data-status="twitch"><span class="chip-text">disconnected</span></span>
+    <span class="chip" data-status="obs"><span class="chip-text">disconnected</span></span>
+  </div>
+
+  <div class="grid">
+    <fieldset>
+      <legend>Effect source</legend>
+      <label class="check"><input type="radio" name="mode" value="random" data-setting="mode"> Random (no voting)</label>
+      <label class="check"><input type="radio" name="mode" value="twitch" data-setting="mode"> Twitch chat votes</label>
+      <div class="twitch-only">
+        <label>Channel <input type="text" data-setting="channel" placeholder="yourchannel" autocomplete="off" spellcheck="false"></label>
+        <label>Winner
+          <select data-setting="resolution">
+            <option value="majority">Most votes</option>
+            <option value="proportional">Chance by vote share</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" data-setting="showVotesInGame"> Show vote options here</label>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Stream overlay</legend>
+      <button type="button" data-action="open-overlay">Open overlay window</button>
+      <label class="check"><input type="checkbox" data-setting="obsEnabled"> Relay through OBS WebSocket</label>
+      <label>URL <input type="url" data-setting="obsUrl" spellcheck="false"></label>
+      <label>Password <input type="password" data-setting="obsPassword" autocomplete="off"></label>
+      <div class="overlay-url">
+        <input type="password" readonly data-overlay-url aria-label="Overlay URL for OBS Browser Source">
+        <button type="button" data-action="copy-overlay">Copy</button>
+        <span data-flash></span>
+      </div>
+    </fieldset>
+  </div>
+</details>
+
+<details class="settings-section">
+  <summary>Chaos settings</summary>
+  <div class="row">
+    <span class="chip" data-status="bridge"><span class="chip-text">connecting</span></span>
+    <span style="flex:1"></span>
+    <button type="button" data-action="pause">Pause</button>
+    <button type="button" data-action="skip" title="End the current vote and run the winner now">Trigger now</button>
+    <button type="button" data-action="stopall">Stop effects</button>
+  </div>
+
+  <div class="grid">
+    <fieldset>
+      <legend>Timing</legend>
+      <label>Seconds between effects <input type="number" min="5" max="600" step="1" data-setting="cycleSeconds"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Motion</legend>
+      <label>Frames per second (in the race)
+        <select data-setting="frameRate">
+          <option value="20">20 (original)</option>
+          <option value="30">30</option>
+          <option value="40">40</option>
+          <option value="60">60</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" data-setting="smoothMotion"> Smooth motion (draw between game ticks)</label>
+    </fieldset>
+  </div>
+
+  <h2 style="margin-top:16px">Effects</h2>
+  <table><tbody data-effects></tbody></table>
+</details>
+</div>
+
+<script>
+  (function () {
+    var stage = document.getElementById("stage");
+
+    // ---- fullscreen: the stage (game + HUD) goes fullscreen, not just the player ----
+    // (a wrapper is fullscreened because browsers force the fullscreen element itself to 100% x 100%)
+    document.addEventListener("click", function (e) {
+      var b = e.target.closest && e.target.closest('[data-action="fullscreen"]');
+      if (!b) return;
+      var wrap = document.getElementById("stage-wrap");
+      if (document.fullscreenElement) { document.exitFullscreen(); return; }
+      if (!wrap.requestFullscreen) return;
+      wrap.requestFullscreen().then(function () {
+        var p = stage.querySelector("ruffle-player");
+        if (p && p.focus) p.focus();
+      }).catch(function () {});
+    });
+    document.addEventListener("fullscreenchange", function () {
+      var p = stage.querySelector("ruffle-player");
+      if (p && p.focus) p.focus();
+    });
+
+    // ---- resizable game canvas: drag the corner grip, aspect ratio kept ----
+    (function () {
+      var grip = document.getElementById("stage-grip");
+      var KEY = "pyracer.stageWidth", DEFAULT_W = 760, MIN_W = 320;
+      var ASPECT = 760 / 500;
+
+      function maxWidth() { return document.body.clientWidth - 32; } // body side padding
+      function apply(w) {
+        stage.style.setProperty("--stage-w", Math.round(w) + "px");
+      }
+      try {
+        var saved = parseInt(localStorage.getItem(KEY), 10);
+        if (saved >= MIN_W) apply(saved);
+      } catch (e) {}
+
+      var startX, startY, startW;
+      grip.addEventListener("pointerdown", function (e) {
+        startX = e.clientX; startY = e.clientY; startW = stage.getBoundingClientRect().width;
+        grip.setPointerCapture(e.pointerId);
+        stage.classList.add("resizing");
+        e.preventDefault();
+      });
+      grip.addEventListener("pointermove", function (e) {
+        if (!grip.hasPointerCapture(e.pointerId)) return;
+        var dw = Math.max(e.clientX - startX, (e.clientY - startY) * ASPECT);
+        apply(Math.max(MIN_W, Math.min(maxWidth(), startW + dw)));
+      });
+      function end(e) {
+        if (!grip.hasPointerCapture(e.pointerId)) return;
+        grip.releasePointerCapture(e.pointerId);
+        stage.classList.remove("resizing");
+        try { localStorage.setItem(KEY, String(Math.round(stage.getBoundingClientRect().width))); } catch (err) {}
+      }
+      grip.addEventListener("pointerup", end);
+      grip.addEventListener("pointercancel", end);
+      grip.addEventListener("dblclick", function () {
+        apply(DEFAULT_W);
+        try { localStorage.removeItem(KEY); } catch (e) {}
+      });
+    })();
+
+    function showMessage(html) {
+      var m = document.createElement("div");
+      m.className = "msg";
+      m.innerHTML = html;
+      stage.appendChild(m);
+    }
+
+    if (location.protocol === "file:") {
+      showMessage(
+        "<strong>This page has to be served, not opened as a file.</strong>" +
+        "<div>Browsers block WebAssembly and the game's data files on <code>file://</code>.</div>" +
+        "<div>Double-click <code>Play.bat</code> (or run <code>python play.py</code>) in the game folder.</div>"
+      );
+      return;
+    }
+
+    window.RufflePlayer = window.RufflePlayer || {};
+    window.RufflePlayer.config = {
+      autoplay: "on",
+      unmuteOverlay: "hidden",
+      splashScreen: false,
+      letterbox: "on",
+      // The game sets stage.scaleMode = NO_SCALE, which would leave it at its native size
+      // in the middle of a resized canvas. Force scaling so it fills the player.
+      scale: "showAll",
+      forceScale: true,
+      contextMenu: "rightClickOnly",
+      showSwfDownload: false,
+      quality: "high",
+      publicPath: "ruffle/",
+      // The game logs a few harmless stubs; keep the console quiet.
+      logLevel: "error",
+      // The chaos bridge talks to the game through ExternalInterface.
+      allowScriptAccess: true,
+    };
+
+    var s = document.createElement("script");
+    s.src = "ruffle/ruffle.js";
+    s.onerror = function () {
+      showMessage("<strong>Couldn't load <code>ruffle/ruffle.js</code>.</strong><div>The custom Ruffle build is missing from the game folder.</div>");
+    };
+    s.onload = function () {
+      var player = window.RufflePlayer.newest().createPlayer();
+      stage.insertBefore(player, stage.firstChild);
+      player.load({ url: "PYracer_chaos.swf" }).catch(function (e) {
+        showMessage("<strong>Failed to load the game.</strong><div>" + String(e) + "</div>" +
+          "<div>Build it with <code>python tools/patch.py</code>.</div>");
+      });
+      import("./chaos/main.js").then(function (m) {
+        return m.startChaos(player, {
+          hud: document.getElementById("chaos-hud"),
+          panel: document.getElementById("chaos-panel"),
+        });
+      }).catch(function (e) {
+        console.error("[chaos] failed to start", e);
+        document.getElementById("chaos-panel").hidden = false;
+      });
+    };
+    document.head.appendChild(s);
+  })();
+</script>
+</body>
+</html>

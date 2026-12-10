@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+
+# Local tooling / editor state
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Build output of tools/build_site.py
+/_site/
+
+# Decompiled dump of the original game's ActionScript. Not needed to run or
+# deploy; regenerate it with:  python tools/dump_abc.py PYracer.swf
+/dump/

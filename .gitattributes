@@ -1,0 +1,2 @@
+# Store files byte-for-byte: the game parses info.txt/common.txt at runtime and the .dat/.swf files are binary.
+* -text
