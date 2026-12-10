@@ -28,6 +28,11 @@ class Horn {
     this.lastRepeat = 0;            // timeStamp of the last Space keydown, for the repeat rate
     this.fills = 0;                 // horns started by the page (for tests)
     this.game = null;
+    // An effect can take Space for itself (NOS Nitro: the nitro button): `claim(event)` is asked about every new Space press (not about
+    // auto-repeats) and returns true to take it. A claimed press never reaches the game (no horn) nor honk boosting, and neither do its
+    // auto-repeats and its release; the press that follows the release is the horn again unless it is claimed too.
+    this.claim = null;
+    this.swallowing = false;        // a claimed Space is still held
   }
 
   attach(game) {
@@ -45,6 +50,11 @@ class Horn {
       if (this.held && !e.repeat) this.interrupted = true;
       return;
     }
+    if (this.swallowing || (!e.repeat && this._claimed(e))) {
+      this.swallowing = true;
+      this._swallow(e);
+      return;
+    }
     const now = performance.now();
     if (e.repeat && this.held) {
       const dt = e.timeStamp - this.lastRepeat;
@@ -58,12 +68,25 @@ class Horn {
   }
 
   _up(e) {
-    if (isSpace(e)) this._release();
+    if (!isSpace(e)) return;
+    if (this.swallowing) { this.swallowing = false; this._swallow(e); }
+    this._release();
+  }
+
+  _claimed(e) {
+    try { return !!this.claim?.(e); } catch (err) { console.error("[chaos] horn claim failed:", err); return false; }
+  }
+
+  // (the game listens on window in the bubbling phase, so stopping the event here, in the capturing phase, keeps it from the game)
+  _swallow(e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
   }
 
   _release() {
     this.held = false;
     this.interrupted = false;
+    this.swallowing = false;
   }
 
   _tick() {

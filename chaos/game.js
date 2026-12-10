@@ -39,6 +39,25 @@ export class Game {
     return this.bridge.get(this.client("_pause")) === true;
   }
 
+  /**
+   * Stops (or resumes) game time: RGameClient.pause, the setter the game's own pause screen uses. Cars, traffic and the race timer
+   * freeze (the timer's paused time is taken off when it resumes); the camera and drawing go on. Unlike the pause screen it shows
+   * no dialog, and Esc does nothing while it is on.
+   */
+  setPaused(paused) {
+    return this.bridge.set(this.client("pause"), !!paused);
+  }
+
+  /**
+   * Dolly zoom (tools/carphysics.py, camDolly / camFov): `fov` scales the lens (< 1 = wider field of view, 1 = normal) and the chase
+   * camera moves `dolly` of the way towards the car (0 = where the game has it). dolly = 1 - fov keeps the car the same size on screen.
+   * Works on a paused game too. (Camera3D.zoom does nothing in this game: it projects through its own fixed matrix.)
+   */
+  setDollyZoom(dolly = 0, fov = 1) {
+    this.setPhysics("camDolly", dolly);
+    this.setPhysics("camFov", fov);
+  }
+
   // -- smooth motion ----------------------------------------------------------
   // The game moves everything in 12 ticks a second and draws 20 frames a second. The patched SWF (tools/carphysics.py, smoothFrame)
   // can draw each frame between the last two ticks (smooth: the picture then runs one tick, 83 ms, behind the physics) and draw more

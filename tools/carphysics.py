@@ -60,6 +60,13 @@ TUNABLES = dict(
     fpvAhead=20,
     fpvUp=70,
     fpvPitch=0,            # tangent of how far the view is tilted down from the nose direction (the dashboard hides the lower half)
+    # dolly zoom (the NOS Nitro effect): camFov scales the lens (< 1 = wider field of view; Camera3D.zoom / focus do nothing here: the
+    # game projects through its own ProjectUV, a fixed flash.geom PerspectiveProjection matrix, which is scaled instead), and camDolly
+    # moves the chase camera that fraction of the way towards the point it looks at (the car). camDolly = 1 - camFov keeps the car the same
+    # size while the world around it rushes away. The camera move is applied after the game's camera code and taken off again before the
+    # next one (it never builds up); both work while the game is paused (the frame rate then stays up, see preLoop). No dolly in first person.
+    camDolly=0,
+    camFov=1,
     # the player's whole car (body and wheels) is hidden by postLOD, without touching the render objects' scale (see game.setCarVisible)
     hideCar=False,
     # the player's rolling drag is multiplied by this right before VelocityControl. (Tick
@@ -188,6 +195,8 @@ def build_class(b, pub_ns) -> StaticClass:
     C.slot("baseFrameRate", None)    # the SWF's own frame rate (20), put back outside the race
     C.slot("gateTimes", None)        # Dictionary: per-frame game object -> when gate20 last let it run
     C.slot("propTrue", None)         # [mesh, x, z, ...]: moving props / traffic cars drawn where they were, put back after drawing
+    C.slot("fovApplied", 1)          # the lens scale (camFov) applied to fovProj's matrix
+    C.slot("fovProj", None)          # the camera's ProjectUV it was applied to (a new race has a new camera, with a normal lens)
     RObjectType = Lex("Const::RObjectType")
     GameCommon = Lex("RockRacer").GameCommon
 
@@ -930,7 +939,9 @@ def build_class(b, pub_ns) -> StaticClass:
         with f.if_(Self.baseFrameRate.eq(None)):
             f.set(Self.baseFrameRate, stage.frameRate)
         want = f.var("want", Self.baseFrameRate)
-        with f.if_((T["frameRate"] > 0).and_(client.m_RenderMode.eq(2)).and_(client.pause.ne(True))):
+        # (a paused game keeps the high rate during NOS Nitro's dolly zoom, which is drawn by the camera hook)
+        with f.if_((T["frameRate"] > 0).and_(client.m_RenderMode.eq(2))
+                   .and_(client.pause.ne(True).or_(T["camDolly"] > 0).or_(T["camFov"].ne(1)))):
             f.set(want, T["frameRate"])
             # timeline animations that play during the race, kept at their own speed: the dark-screen fade of a reset (m_scMask,
             # while the player's car isCarOut and until the fade is back at frame 1: a reset takes as long as it always did) and the policewoman pop-up's slide in / out
@@ -1015,6 +1026,13 @@ def build_class(b, pub_ns) -> StaticClass:
     with f.if_(car.eq(None)):
         f.ret()
     s = f.var("s", car.chaosPhys)
+    # the dolly of last frame comes off before the game's camera code runs (postCamera puts this frame's on)
+    with f.if_(s.ne(None).and_(s.pullOn.eq(True))):
+        pcam = f.var("pcam", client.m_View.camera)
+        f.add(pcam.x, -s.pullX)
+        f.add(pcam.y, -s.pullY)
+        f.add(pcam.z, -s.pullZ)
+        f.set(s.pullOn, False)
     with f.if_(s.ne(None).and_(s.renderLift > 0)):
         f.set(s.camAdj, s.renderLift)
         f.add(car.m_renderObject.y, -s.camAdj)
@@ -1085,6 +1103,32 @@ def build_class(b, pub_ns) -> StaticClass:
             f.set(ro.x, ox)
             f.set(ro.y, oy)
             f.set(ro.z, oz)
+
+    # NOS Nitro's dolly zoom. Camera: moved camDolly of the way along its line of sight towards the point the chase camera looks at
+    # (150 above the car's mesh), so it still looks at it; remembered (s.pull*) so preCamera can take exactly that off again.
+    zcam = f.var("zcam", client.m_View.camera)
+    with f.if_(s.ne(None).and_(T["fpv"].not_()).and_(T["camDolly"] > 0)):
+        zro = f.var("zro", car.m_renderObject)
+        f.set(s.pullX, (zro.x - zcam.x) * T["camDolly"])
+        f.set(s.pullY, (zro.y + 150 - zcam.y) * T["camDolly"])
+        f.set(s.pullZ, (zro.z - zcam.z) * T["camDolly"])
+        f.add(zcam.x, s.pullX)
+        f.add(zcam.y, s.pullY)
+        f.add(zcam.z, s.pullZ)
+        f.set(s.pullOn, True)
+    # Lens: the projection matrix is scaled by the change of camFov since the last frame (x and y only: depth sorting is unchanged)
+    zproj = f.var("zproj", zcam.projectionUV)
+    with f.if_(zproj.ne(None)):
+        zwant = f.var("zwant", T["camFov"])
+        with f.if_((zwant > 0.05).not_()):
+            f.set(zwant, 1)
+        zap = f.var("zap", Self.fovApplied)
+        with f.if_(Self.fovProj.ne(zproj)):
+            f.set(zap, 1)
+        with f.if_(zwant.ne(zap)):
+            f.do(zproj.projmat.appendScale(zwant / zap, zwant / zap, 1))
+            f.set(Self.fovApplied, zwant)
+            f.set(Self.fovProj, zproj)
 
     f.do(Self.smoothCamBack(client))
 

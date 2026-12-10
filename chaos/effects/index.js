@@ -21,6 +21,7 @@ import firstPerson from "./first-person.js";
 import spikeStrip from "./spike-strip.js";
 import honkBoost from "./honk-boost.js";
 import ambush from "./ambush.js";
+import nosNitro from "./nos-nitro.js";
 
 export default [
   fuelLeak,
@@ -42,4 +43,5 @@ export default [
   spikeStrip,
   honkBoost,
   ambush,
+  nosNitro,
 ];
