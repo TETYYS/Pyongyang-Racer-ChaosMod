@@ -43,5 +43,9 @@ jobs:
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
+      # Diagnostic: deploy-pages has been listing 0 artifacts right after the upload. Give the artifact
+      # service time to index it; remove if the deploy still fails (then it isn't just lag).
+      - name: Wait for the artifact service
+        run: sleep 60
       - id: deployment
         uses: actions/deploy-pages@v4
