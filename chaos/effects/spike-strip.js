@@ -89,7 +89,7 @@ const emit = (ctx, phase, extra = {}) => ctx.engine.dispatchEvent(new CustomEven
 function spawnMeshes(ctx) {
   const { game, state } = ctx;
   const own = [];
-  const make = (m, pal) => { const n = game.spawnProp(m.verts, m.tris, pal); if (n >= 0) { own.push(n); set(ctx, n, "visible", false); } return n; };
+  const make = (m, pal) => { const n = game.spawnProp(m.verts, m.tris, pal, 0); if (n >= 0) { own.push(n); set(ctx, n, "visible", false); } return n; };
   // the longest strip of any road, split in SEGMENTS (a shorter strip just overlaps its segments a little more)
   const segLen = Math.max(...Object.values(ROADS).flatMap((r) => r.len)) / SEGMENTS;
   state.segs = Array.from({ length: SEGMENTS }, (_, i) => make(stripSegment(segLen + 4, STRIP_DEPTH, STRIP_H, SPIKE_H, i % 2), STRIP_PAL));

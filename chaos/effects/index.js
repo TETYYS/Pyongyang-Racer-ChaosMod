@@ -22,6 +22,7 @@ import spikeStrip from "./spike-strip.js";
 import honkBoost from "./honk-boost.js";
 import ambush from "./ambush.js";
 import nosNitro from "./nos-nitro.js";
+import cheapestAmericanDrone from "./cheapest-american-drone.js";
 
 export default [
   fuelLeak,
@@ -44,4 +45,5 @@ export default [
   honkBoost,
   ambush,
   nosNitro,
+  cheapestAmericanDrone,
 ];

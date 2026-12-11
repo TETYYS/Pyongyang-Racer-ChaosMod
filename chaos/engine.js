@@ -6,6 +6,7 @@
 //     name: "Leaky Fuel Tank",      // shown to chat / overlay
 //     duration: 30,                 // seconds; 0 = one-shot effect
 //     weight: 1,                    // optional relative chance of being offered
+//     exclusive: "cutscene",        // optional group: never runs together with another effect of it, they are queued instead
 //     start(ctx) {}, tick(ctx, dtMs) {}, stop(ctx) {}   // all optional
 //   }
 // ctx = { bridge, game, engine, effect, state: {}, durationMs, elapsedMs, remainingMs, log }
@@ -20,6 +21,7 @@ const FUEL_KEYS = 1 | 2;          // RGameClient.KEY_UP | KEY_DOWN
 const TICKS_PER_SECOND = 12;      // the game burns 1 fuel per tick while the throttle is held
 const VOTE_OPTIONS = 3;           // effects offered per vote
 const FUEL_GUARD_MIN_SPEED = 100; // units/s (top speed is ~3600)
+const QUEUE_GAP_MS = 1500;        // pause between two queued cutscene-like effects (running game time)
 
 export const DEFAULT_SETTINGS = {
   mode: "random",            // "twitch" = chat votes, "random" = no voting
@@ -66,6 +68,8 @@ export class ChaosEngine extends EventTarget {
     this.settings = settings;
     this.effects = new Map();
     this.active = [];          // { effect, ctx }
+    this.queue = [];           // ids of exclusive effects waiting for the running one of their group to end
+    this._queueIdleMs = 0;
     this.history = [];         // last triggered effects, newest first
     this.round = 0;
     this.options = [];         // [{ label, effectId }]
@@ -157,6 +161,7 @@ export class ChaosEngine extends EventTarget {
         this._invoke(entry.effect, "tick", ctx, dt);
         if (ctx.remainingMs <= 0) this.stopEffect(entry.effect.id);
       }
+      this._pumpQueue(dt);
       this.elapsedMs += dt;
       if (this.elapsedMs >= this.cycleMs) this.endCycle();
     }
@@ -271,10 +276,45 @@ export class ChaosEngine extends EventTarget {
     }
   }
 
-  /** Start an effect now (also used by the "Run" buttons in the settings panel). */
+  /**
+   * Start an effect now (also used by the "Run" buttons in the settings panel). An effect with `exclusive: "<group>"` never
+   * runs together with another of its group (the cutscene-like ones: they stop time, take over the camera or the picture):
+   * if one is running (or already waiting), it is queued and starts when the others are over (see _pumpQueue).
+   */
   trigger(effectId) {
     const effect = this.effects.get(effectId);
     if (!effect) throw new Error("unknown effect " + effectId);
+    const group = effect.exclusive;
+    if (group && (this.active.some((a) => a.effect.exclusive === group) || this.queue.some((id) => this.effects.get(id)?.exclusive === group))) {
+      if (!this.queue.includes(effectId)) {
+        this.queue.push(effectId);
+        this._dirty = true;
+        this.dispatchEvent(new CustomEvent("effectqueue", { detail: { id: effectId, name: effect.name } }));
+      }
+      return;
+    }
+    this._start(effect);
+  }
+
+  // The first queued effect whose group is free starts, QUEUE_GAP_MS of running game time after the last one of the group ended
+  // (the game gets a moment to settle: camera, pause, sound and the player's control are back before the next cutscene).
+  _pumpQueue(dtMs) {
+    if (!this.queue.length) { this._queueIdleMs = 0; return; }
+    const busy = (g) => this.active.some((a) => a.effect.exclusive === g);
+    if (this.queue.some((id) => busy(this.effects.get(id)?.exclusive))) this._queueIdleMs = 0;
+    this._queueIdleMs += dtMs;
+    if (this._queueIdleMs < QUEUE_GAP_MS) return;
+    const i = this.queue.findIndex((id) => { const e = this.effects.get(id); return !e || !busy(e.exclusive); });
+    if (i < 0) return;
+    const [id] = this.queue.splice(i, 1);
+    this._queueIdleMs = 0;
+    this._dirty = true;
+    const effect = this.effects.get(id);
+    if (effect) this._start(effect);
+  }
+
+  _start(effect) {
+    const effectId = effect.id;
     this.stopEffect(effectId); // re-triggering restarts the timer
     const durationMs = Math.max(0, effect.duration * 1000);
     const ctx = {
@@ -304,6 +344,8 @@ export class ChaosEngine extends EventTarget {
   }
 
   stopAll() {
+    this.queue.length = 0;     // nothing waiting starts after a stop-all / the end of the race
+    this._queueIdleMs = 0;
     for (const a of [...this.active]) this.stopEffect(a.effect.id);
   }
 

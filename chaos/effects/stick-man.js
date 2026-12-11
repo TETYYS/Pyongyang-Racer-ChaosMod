@@ -247,9 +247,76 @@ export class StickWalker {
     this.total = EXIT_S + this.walkS + BOW_DOWN_S + BOW_HOLD_S + BOW_UP_S + this.walkS + EXIT_S;
   }
 
+  /**
+   * Plays a script instead of the monument scene (the drone effect: out of the car, over to a vehicle and up into it, and back). `steps`:
+   *   { kind: "out", from, to, dir }      rises out of a seat at `from` and stands at `to`           (EXIT_S)
+   *   { kind: "in",  from, to, dir }      goes from `from` down into a seat at `to`                  (EXIT_S)
+   *   { kind: "walk", from, to, speed? }  walks (units/s; WALK_MIN..WALK_MAX by default 260)
+   *   { kind: "climb", from, to, y0, y1, dur, dir }  goes from `from` at height y0 above the ground to `to` at y1, legs walking (a ladder)
+   *   { kind: "stand", at, dir, dur }     stands still
+   * Positions are [x, z]. update() advances it and returns true when it is over (the man is hidden then). `this.now` = { x, z, y, dir } is
+   * where he is (y = height above the ground, dir = heading [x, z]), for a camera following him.
+   */
+  playScript(steps) {
+    let t0 = 0;
+    this.script = steps.map((s) => {
+      let dur = s.dur;
+      if (s.kind === "out" || s.kind === "in") dur = EXIT_S;
+      if (s.kind === "walk") {
+        const len = Math.hypot(s.to[0] - s.from[0], s.to[1] - s.from[1]);
+        s.speed = s.speed || 260;
+        dur = Math.max(0.05, len / s.speed);
+      }
+      const st = { ...s, dur, t0 };
+      t0 += dur;
+      return st;
+    });
+    this.scriptTotal = t0;
+    this.t = 0;
+    this.done = false;
+  }
+
+  #scriptStep(dtMs) {
+    this.t += dtMs / 1000;
+    if (this.t >= this.scriptTotal) { this.hide(); this.done = true; this.script = null; return true; }
+    const st = this.script.findLast((s) => s.t0 <= this.t) || this.script[0];
+    const k = clamp((this.t - st.t0) / st.dur, 0, 1);
+    const lerp2 = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u];
+    const sitPose = (u) => this.poses.sit[Math.min(SIT_POSES.length - 1, Math.floor(clamp(u, 0, 0.999) * SIT_POSES.length))];
+    const heading = (a, b) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return l > 1 ? [(b[0] - a[0]) / l, (b[1] - a[1]) / l] : null; };
+    let pos, dir = st.dir || [0, -1], pose, lift = 0;
+    switch (st.kind) {
+      case "out":
+        pos = lerp2(st.from, st.to, k);
+        pose = k < 0.75 ? sitPose(k / 0.75) : this.poses.bow[0];
+        break;
+      case "in":
+        pos = lerp2(st.from, st.to, k);
+        pose = k < 0.25 ? this.poses.bow[0] : sitPose(1 - (k - 0.25) / 0.75);
+        break;
+      case "walk":
+        pos = lerp2(st.from, st.to, k);
+        dir = heading(st.from, st.to) || dir;
+        pose = this.walkPose(k * st.dur * st.speed);
+        break;
+      case "climb":
+        pos = lerp2(st.from, st.to, k);
+        lift = st.y0 + (st.y1 - st.y0) * k;
+        pose = this.walkPose(k * st.dur * 190);
+        break;
+      default:
+        pos = st.at;
+        pose = this.poses.bow[0];
+    }
+    this.now = { x: pos[0], z: pos[1], y: lift, dir };
+    this.place(pose, pos, dir, lift);
+    return false;
+  }
+
   /** Advances the scene by dtMs; returns true once the man is back in the car. */
   update(dtMs) {
     if (this.done) return true;
+    if (this.script) return this.#scriptStep(dtMs);
     this.t += dtMs / 1000;
     let t = this.t;
     if (t >= this.total) { this.hide(); this.done = true; return true; }
@@ -296,10 +363,10 @@ export class StickWalker {
     return this.poses.walk[Math.floor(cycle * WALK_POSES) % WALK_POSES];
   }
 
-  place(pose, pos, dir) {
+  place(pose, pos, dir, lift = 0) {
     if (pose.n < 0) return;
     const [x, z] = pos;
-    const y = this.ground(x, z);
+    const y = this.ground(x, z) + lift;
     const rot = Math.atan2(-dir[0], -dir[1]);
     this.#set(pose.n, "x", x); this.#set(pose.n, "z", z); this.#set(pose.n, "y", y);
     this.#set(pose.n, "rotationY", rot * rad2deg);

@@ -92,7 +92,7 @@ function spawn(ctx, p, loc) {
   if (typeof y !== "number") return;      // off the map
   const radius = RADIUS_MIN + Math.random() * (RADIUS_MAX - RADIUS_MIN);
   const model = buildHole(radius);
-  const n = game.spawnProp(model.verts, model.tris, PALETTE);
+  const n = game.spawnProp(model.verts, model.tris, PALETTE, 0);   // lies on the road: the car always draws over it
   if (n < 0) {
     if (!state.warned) ctx.log?.("pot hole failed: " + game.getPhysics("lastError"));
     state.warned = true;

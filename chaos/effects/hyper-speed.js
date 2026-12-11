@@ -222,7 +222,7 @@ export default {
     Object.assign(ctx.state, { soundStarted: false, sound: null, heardAt: null, next: 0, flame: null, flameOn: false, flameUntil: 0 });
     sounds.load(SOUND);                                       // fetch and decode now so the clip starts without delay
     const m = backfireMesh();
-    const n = ctx.game.spawnProp(m.verts, m.tris, FLAME_PAL);
+    const n = ctx.game.spawnProp(m.verts, m.tris, FLAME_PAL, 0);   // sits at the exhaust: stays under the car body
     ctx.state.flame = n;
     if (n >= 0) setProp(ctx, n, "visible", false);
     const prev = ctx.game.getPhysics("rollFricScale");

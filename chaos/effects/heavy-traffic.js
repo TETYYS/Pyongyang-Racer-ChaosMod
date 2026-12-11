@@ -104,8 +104,8 @@ function spawn(ctx, path, p, loc) {
   car.hx = car.sx; car.hz = car.sz;
   car.w = mesh.size[0];
   car.l = mesh.size[1];
-  const n = bridge.call(`${PHYS}::spawnTraffic`, [mesh.v, mesh.uv, mesh.t, mat]);
-  if (typeof n !== "number" || n < 0) {
+  const n = game.spawnTraffic(mesh.v, mesh.uv, mesh.t, mat);
+  if (n < 0) {
     if (!state.warned) ctx.log?.("traffic car failed: " + game.getPhysics("lastError"));
     state.warned = true;
     return;

@@ -311,6 +311,7 @@ export default {
   id: ID,
   name: "NOS Nitro",
   duration: DURATION_S,
+  exclusive: "cutscene",     // never together with the Monument or Flying american junk: queued (engine.js)
 
   start(ctx) {
     const { state } = ctx;

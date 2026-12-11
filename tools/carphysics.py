@@ -67,6 +67,16 @@ TUNABLES = dict(
     # next one (it never builds up); both work while the game is paused (the frame rate then stays up, see preLoop). No dolly in first person.
     camDolly=0,
     camFov=1,
+    # free camera (the "Flying american junk" effect, which follows the player on foot): after the game's own camera code the camera is put
+    # at (camPX, camPY, camPZ) looking at (camLX, camLY, camLZ), whatever the car is doing. Works while the game is paused (the frame rate
+    # stays up, see preLoop). Set `camFree` false and the chase camera carries on from wherever the camera was left.
+    camFree=False,
+    camPX=0,
+    camPY=0,
+    camPZ=0,
+    camLX=0,
+    camLY=0,
+    camLZ=0,
     # the player's whole car (body and wheels) is hidden by postLOD, without touching the render objects' scale (see game.setCarVisible)
     hideCar=False,
     # the player's rolling drag is multiplied by this right before VelocityControl. (Tick
@@ -941,7 +951,7 @@ def build_class(b, pub_ns) -> StaticClass:
         want = f.var("want", Self.baseFrameRate)
         # (a paused game keeps the high rate during NOS Nitro's dolly zoom, which is drawn by the camera hook)
         with f.if_((T["frameRate"] > 0).and_(client.m_RenderMode.eq(2))
-                   .and_(client.pause.ne(True).or_(T["camDolly"] > 0).or_(T["camFov"].ne(1)))):
+                   .and_(client.pause.ne(True).or_(T["camDolly"] > 0).or_(T["camFov"].ne(1)).or_(T["camFree"].eq(True)))):
             f.set(want, T["frameRate"])
             # timeline animations that play during the race, kept at their own speed: the dark-screen fade of a reset (m_scMask,
             # while the player's car isCarOut and until the fade is back at frame 1: a reset takes as long as it always did) and the policewoman pop-up's slide in / out
@@ -1103,6 +1113,25 @@ def build_class(b, pub_ns) -> StaticClass:
             f.set(ro.x, ox)
             f.set(ro.y, oy)
             f.set(ro.z, oz)
+
+    # Free camera (the drone effect): put where the page says, looking at the point the page says. lookAt wants an object to look at, so the
+    # car's mesh is moved there for the call and put back (as in first person).
+    with f.if_(T["camFree"].eq(True)):
+        fro = f.var("fro", car.m_renderObject)
+        fcam = f.var("fcam", client.m_View.camera)
+        fox = f.var("fox", fro.x)
+        foy = f.var("foy", fro.y)
+        foz = f.var("foz", fro.z)
+        f.set(fcam.x, T["camPX"])
+        f.set(fcam.y, T["camPY"])
+        f.set(fcam.z, T["camPZ"])
+        f.set(fro.x, T["camLX"])
+        f.set(fro.y, T["camLY"])
+        f.set(fro.z, T["camLZ"])
+        f.do(fcam.lookAt(fro))
+        f.set(fro.x, fox)
+        f.set(fro.y, foy)
+        f.set(fro.z, foz)
 
     # NOS Nitro's dolly zoom. Camera: moved camDolly of the way along its line of sight towards the point the chase camera looks at
     # (150 above the car's mesh), so it still looks at it; remembered (s.pull*) so preCamera can take exactly that off again.

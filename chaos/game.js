@@ -14,6 +14,8 @@ export const RENDER = { LOADING: 0, READY: 1, PLAYING: 2, SCORE: 3, END: 4, ABOR
 const COLLISION_WALL = 701;
 // ui.RGuideWindow directions, and how long (frames, 20 a second) a violation's message stays up
 const GUIDE_COLLISION = 4, GUIDE_WARNING = 3, VIOLATION_MESSAGE_FRAMES = 80;
+/** m_delta of the player's car body (RCar.VisibleHighModel etc.): what upright chaos meshes get so they sort against it by real depth. */
+export const DEPTH_UPRIGHT = -1000;
 
 export class Game {
   constructor(bridge) {
@@ -58,6 +60,29 @@ export class Game {
     this.setPhysics("camFov", fov);
   }
 
+  /**
+   * Free camera (tools/carphysics.py, camFree): the camera stands at `pos` and looks at `look` ({ x, y, z } each), whatever the car does,
+   * from the next frame on and until releaseFreeCamera(). Call it every frame to move it. Works on a paused game (which keeps the high
+   * frame rate meanwhile).
+   */
+  setFreeCamera(pos, look) {
+    const P = (k, v) => this.setPhysics(k, v);
+    P("camPX", pos.x); P("camPY", pos.y); P("camPZ", pos.z);
+    P("camLX", look.x); P("camLY", look.y); P("camLZ", look.z);
+    P("camFree", true);
+  }
+
+  releaseFreeCamera() {
+    this.setPhysics("camFree", false);
+  }
+
+  /** Where the game's camera is now: { x, y, z } (null if it can't be read). */
+  cameraPos() {
+    const n = (k) => this.bridge.num(this.client(`m_View.camera.${k}`), NaN);
+    const c = { x: n("x"), y: n("y"), z: n("z") };
+    return [c.x, c.y, c.z].every(Number.isFinite) ? c : null;
+  }
+
   // -- smooth motion ----------------------------------------------------------
   // The game moves everything in 12 ticks a second and draws 20 frames a second. The patched SWF (tools/carphysics.py, smoothFrame)
   // can draw each frame between the last two ticks (smooth: the picture then runs one tick, 83 ms, behind the physics) and draw more
@@ -73,6 +98,16 @@ export class Game {
   /** How far (ms) what is drawn is behind the physics: one tick with smooth motion on, else none on average to speak of. */
   displayLagMs() {
     return this.getPhysics("smooth") === true ? 1000 / 12 : 0;
+  }
+
+  /**
+   * Moves the race clock's start by ms (the HUD timer shows now - start): positive = that much time does not count, negative = it counts
+   * extra. Unlike addTimePenalty this is not a penalty (no count).
+   */
+  shiftTimer(ms) {
+    const path = this.client("m_TimerView._stime");
+    const start = this.bridge.num(path);
+    if (start != null && Number.isFinite(ms) && ms !== 0) this.bridge.set(path, start + ms);
   }
 
   // -- fuel ----------------------------------------------------------------
@@ -268,18 +303,41 @@ export class Game {
    * Puts a mesh in the scene: verts [x,y,z,...], tris [a,b,c,colour,...] (colour = index into pal, a list of
    * 0xRRGGBB). Returns its number (or -1); move it with bridge.set(`${PATHS.physics}::props.N.x`, ...).
    */
-  spawnProp(verts, tris, pal) {
+  spawnProp(verts, tris, pal, bias = DEPTH_UPRIGHT) {
     const n = this.bridge.call(`${PATHS.physics}::spawnProp`, [verts, tris, pal]);
-    return typeof n === "number" ? n : -1;
+    if (typeof n !== "number" || n < 0) return -1;
+    this.setDepthBias(`props.${n}`, bias);
+    return n;
   }
 
   /**
    * Like spawnProp but textured: uvs [u,v,...] per vertex, tris [a,b,c,...], pix = w*h pixels (0xRRGGBB, row by row).
    * Returns its number (or -1); dropProp / clearProps / property writes work as for spawnProp.
    */
-  spawnTexProp(verts, uvs, tris, pix, w, h) {
+  spawnTexProp(verts, uvs, tris, pix, w, h, bias = DEPTH_UPRIGHT) {
     const n = this.bridge.call(`${PATHS.physics}::spawnTexProp`, [verts, uvs, tris, pix, w, h]);
-    return typeof n === "number" ? n : -1;
+    if (typeof n !== "number" || n < 0) return -1;
+    this.setDepthBias(`props.${n}`, bias);
+    return n;
+  }
+
+  /** A textured traffic car (tools/carphysics.py spawnTraffic; mat from makeTrafficMaterial). Returns its number (or -1). */
+  spawnTraffic(verts, uvs, tris, mat) {
+    const n = this.bridge.call(`${PATHS.physics}::spawnTraffic`, [verts, uvs, tris, mat]);
+    if (typeof n !== "number" || n < 0) return -1;
+    this.setDepthBias(`traffic.${n}`, DEPTH_UPRIGHT);
+    return n;
+  }
+
+  /**
+   * Papervision sorts triangles back to front by screenZ + the mesh's m_delta. The game gives the player's car (and the other cars,
+   * particles, treasure) a bias of -1000 so it wins against the terrain's +300, and a mesh of ours with bias 0 is sorted as if it were
+   * 1000 units *further* away than the car: a man standing in front of the car was drawn behind it. Upright things get the car's bias
+   * (DEPTH_UPRIGHT, the default), so they sort against the car by their real distance; things lying on the road (pot holes, the spike
+   * strip) pass 0, so the car always draws over them. `path` is `props.N` or `traffic.N`.
+   */
+  setDepthBias(path, bias) {
+    if (bias) this.bridge.set(`${PATHS.physics}::${path}.m_delta`, bias);
   }
 
   /**

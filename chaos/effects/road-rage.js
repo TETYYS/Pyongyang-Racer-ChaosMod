@@ -87,8 +87,8 @@ function spawn(ctx, p, dist) {
     const mesh = CARS[kind];
     const mat = pickMaterial(mesh);
     if (mat < 0) return null;                 // the pictures are still being sent to the game
-    const n = bridge.call(`${PHYS}::spawnTraffic`, [mesh.v, mesh.uv, mesh.t, mat]);
-    if (typeof n !== "number" || n < 0) { ctx.log?.("road rage car failed: " + game.getPhysics("lastError")); return false; }
+    const n = game.spawnTraffic(mesh.v, mesh.uv, mesh.t, mat);
+    if (n < 0) { ctx.log?.("road rage car failed: " + game.getPhysics("lastError")); return false; }
     car.n = n;
     car.w = mesh.size[0];
     car.l = mesh.size[1];

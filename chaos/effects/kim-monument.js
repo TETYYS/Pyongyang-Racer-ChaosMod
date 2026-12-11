@@ -178,6 +178,7 @@ export default {
   id: "kim_monument",
   name: "Monument to Kim Jong Il",
   duration: 75,
+  exclusive: "cutscene",     // never together with NOS Nitro or Flying american junk: queued (engine.js)
 
   start(ctx) {
     const { state, game } = ctx;
