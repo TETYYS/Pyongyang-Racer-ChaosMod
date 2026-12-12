@@ -5,9 +5,9 @@
 //   through (that takes precise steering), anything slower is stopped by the soldiers.
 // * Being "stopped" means: you are driving slower than FULL_SPEED_SHARE of the car's top speed when you reach
 //   the stop line before the first row or one of the later rows, or you hit a barrier. Either way the car is
-//   brought to a halt and your documents are checked (CHECK_MIN_S..CHECK_MAX_S seconds) while the game's own
-//   policewoman pop-up (the one it shows before turns) says so; it is the only message of this effect. Then
-//   the barriers are opened and you can drive on.
+//   forced to a halt (braked hard, held at zero from 0.7 s). 1.5 s after the stop begins, always, the cutscene chaos/assets/coolface.mp4 plays over the
+//   whole picture (the only message of this effect; no policewoman pop-up) while the game and the race time run
+//   on and the car is held still. When it has ended the barriers are opened and you can drive on.
 // * Only one checkpoint per activation; it appears SPAWN_MIN..SPAWN_MAX units ahead along the track's
 //   waypoint path (so it works round bends) and goes away once you are well past it.
 // * The barriers are flat-coloured meshes from chaosmod.CarPhysics.spawnProp(), the van is a textured model
@@ -19,7 +19,8 @@ import { readPath, playerPose, locate, frameAt, worldAt, alongOf, latOf } from "
 import { buildVan, loadVanPixels } from "./police-van-model.js";
 
 const PHYS = "chaosmod.CarPhysics";
-const GUIDE_WARNING = 3;                      // RGuideWindow.WRONG: the policewoman holding up a warning
+const CUTSCENE = new URL("../assets/coolface.mp4", import.meta.url).href;
+const STALL_MS = 5000;                        // a cutscene that has not moved for this long is skipped
 const SPAWN_MIN = 17000, SPAWN_MAX = 21000;   // first row this far ahead (along the path)
 const ROWS = 4;
 const ROW_SPACING = 4600;                     // along the road, between rows
@@ -38,9 +39,10 @@ const DEPTH = 130, HEIGHT = 110;              // block thickness (along the road
 const LIFT = 2;
 const CAR_HALF_LEN = 110, CAR_HALF_WID = 72;  // the player's car, for hitting barriers
 const FULL_SPEED_SHARE = 0.92;                // "full speed" = this share of the car's top speed (m_MaxVel)
-const CHECK_MIN_S = 4.5, CHECK_MAX_S = 7.5;   // length of the document check
-const JUMP = 1500;                            // the car moved further than this between two frames: it was put somewhere else
-const HALT_TAU_S = 0.15;                      // the car's speed dies away with this time constant
+const HALT_TAU_S = 0.15;                      // braking: the car's speed dies away with this time constant ...
+const BRAKE_FULL_MS = 700;                    // ... and after this long it is held at zero
+const STOP_MS = 1500;                         // the cutscene starts this long after the stop begins, always: the player sees the car stop
+const JUMP = 1500;                          // the car moved further than this between two frames: it was put somewhere else
 const DONE_BEHIND = 6000;                     // the checkpoint goes away this far past the last row
 const DROP_FAR = 40000;
 const VAN_LAT = -1500;                        // van: sideways from the path (on the verge right of the road edge)
@@ -153,40 +155,115 @@ function setRowsVisible(ctx, visible) {
   for (const r of ctx.state.rows) for (const n of r.ns) ctx.bridge.set(`${PHYS}::props.${n}.visible`, visible);
 }
 
+// -- the cutscene --------------------------------------------------------------------------------------------------------------------
+const gamePlayer = () => document.querySelector("#stage ruffle-player, ruffle-player");
+
+function makeVideo() {
+  const stage = document.getElementById("stage") || document.body;
+  const v = document.createElement("video");
+  v.src = CUTSCENE;
+  v.preload = "auto";
+  v.playsInline = true;
+  v.disablePictureInPicture = true;
+  Object.assign(v.style, {
+    position: stage === document.body ? "fixed" : "absolute", inset: "0", width: "100%", height: "100%", objectFit: "cover",
+    background: "#000", display: "none", pointerEvents: "none", zIndex: "7",
+  });
+  stage.appendChild(v);
+  v.load();
+  return v;
+}
+
+/** The game's own sound is muted while the cutscene plays (it has its own). The game itself runs on: the race time too. */
+function muteGame(ctx) {
+  const { state } = ctx;
+  const pl = gamePlayer();
+  if (pl && state.volume == null) { state.volume = pl.volume; pl.volume = 0; }
+}
+
+function unmuteGame(ctx) {
+  const { state } = ctx;
+  if (state.volume != null) {
+    const pl = gamePlayer();
+    if (pl) pl.volume = state.volume;
+    state.volume = null;
+  }
+}
+
+/** Plays the cutscene over the picture; `done()` runs once when it has ended (or cannot play, or stalls). */
+function playCutscene(ctx, done) {
+  const { state } = ctx;
+  const v = state.video;
+  if (!v) { done(); return; }
+  let finished = false, last = -1, lastMove = performance.now();
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    clearInterval(state.watch);
+    v.onended = v.onerror = null;
+    v.pause();
+    v.style.display = "none";
+    done();
+  };
+  v.onended = finish;
+  v.onerror = finish;
+  v.style.display = "block";
+  try { v.currentTime = 0; } catch (e) { /* not loaded yet */ }
+  state.watch = setInterval(() => {
+    if (v.currentTime !== last) { last = v.currentTime; lastMove = performance.now(); } else if (performance.now() - lastMove > STALL_MS) finish();
+  }, 500);
+  const p = v.play();
+  if (p?.catch) p.catch(() => { v.muted = true; v.play().catch(finish); });     // (sound not allowed: picture only)
+}
+
+/** The car is forced to stop (phase "stopping"); the cutscene starts once it stands. */
 function beginCheck(ctx, reason, p, last) {
   const { engine, game, state } = ctx;
-  state.phase = "check";
-  state.check = { ms: 0, total: (CHECK_MIN_S + Math.random() * (CHECK_MAX_S - CHECK_MIN_S)) * 1000, reason };
+  state.phase = "stopping";
+  state.check = { reason, ms: 0 };
   if (reason === "barrier" && last) {
     // back to where the car was before it ran into the barrier
     ctx.bridge.set(game.player("currState.loc.x"), last.x);
     ctx.bridge.set(game.player("currState.loc.z"), last.z);
   }
-  game.showGuide(GUIDE_WARNING, "Prepare your documents.\rJust a routine check.");      // \r = new line; the pop-up text box fits two short lines
-  ctx.log?.(`${reason}: document check ${(state.check.total / 1000).toFixed(1)} s`);
+  ctx.log?.(`${reason}: stopping`);
   engine.dispatchEvent(new CustomEvent("checkpoint", { detail: { result: "checked", reason } }));
 }
 
+/** The car stands: the cutscene plays over the picture while the race goes on, and the car is held until it has ended. */
+function startCutscene(ctx) {
+  const { state } = ctx;
+  state.phase = "check";
+  muteGame(ctx);
+  playCutscene(ctx, () => finishCheck(ctx));
+  ctx.log?.("cutscene");
+}
+
 function finishCheck(ctx) {
-  const { game, state } = ctx;
+  const { state } = ctx;
+  if (state.phase !== "check") return;
   state.phase = "open";
   state.openMs = 0;
   setRowsVisible(ctx, false);           // the soldiers move the barriers away
-  game.hideGuide();
+  unmuteGame(ctx);
 }
 
 export default {
   id: "military_checkpoint",
   name: "Military Checkpoint",
   duration: 60,
+  exclusive: "cutscene",     // never together with the Monument, NOS Nitro or Flying american junk: queued (engine.js)
 
   start(ctx) {
     const { state } = ctx;
+    state.video = makeVideo();
+    state.watch = 0;
+    state.volume = null;
     state.path = readPath(ctx);
     state.rows = [];
     state.vanFrame = null;
     state.van = null;
-    state.phase = "armed";               // armed -> check -> open, or armed -> passed
+    state.phase = "armed";               // armed -> stopping -> check -> open, or armed -> passed
     state.last = null;
     state.check = null;
     state.openMs = 0;
@@ -212,13 +289,16 @@ export default {
     state.last = { x: p.x, z: p.z };
     if (out || jumped) last = p;
 
-    if (state.phase === "check") {
+    if (state.phase === "stopping" || state.phase === "check") {
       const c = state.check;
       c.ms += dtMs;
       ctx.durationMs += dtMs;                              // the effect doesn't run out in the middle of a check
-      const k = c.ms > 700 ? 0 : Math.exp(-Math.min(dtMs, 100) / 1000 / HALT_TAU_S);
-      if (!out) game.setPlayerVelocity(p.vx * k, p.vz * k);
-      if (c.ms >= c.total) finishCheck(ctx);
+      if (!out) {
+        // brake hard, then hold: (a held throttle accelerates the car again between two writes, so keep writing)
+        const k = c.ms > BRAKE_FULL_MS ? 0 : Math.exp(-Math.min(dtMs, 100) / 1000 / HALT_TAU_S);
+        game.setPlayerVelocity(p.vx * k, p.vz * k);
+      }
+      if (state.phase === "stopping" && c.ms >= STOP_MS) startCutscene(ctx);
       return;
     }
 
@@ -258,7 +338,11 @@ export default {
 
   stop(ctx) {
     const { game, state } = ctx;
-    if (state.phase === "check") game.hideGuide();
+    clearInterval(state.watch);
+    const v = state.video;
+    if (v) { v.onended = v.onerror = null; v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
+    state.video = null;
+    unmuteGame(ctx);
     for (const r of state.rows || []) for (const n of r.ns) game.dropProp(n);
     if (state.van != null && state.van >= 0) game.dropProp(state.van);
     state.rows = [];
