@@ -8,7 +8,8 @@
 //               chase view to it, closes in on it, "Your duty calls" is shown, the camera goes back to the chase view and the model is
 //               removed (phase "sky"; every time is the SKY_* constants).
 //   2. walk in  Time is stopped (game.setPaused, as in NOS Nitro; the game's music plays on until the interface opens) and the camera is the
-//               SWF's free camera (game.setFreeCamera), following the player. The Gepard (spaag-model.js: flat colours like the other vehicles, ~5500 triangles)
+//               SWF's free camera (game.setFreeCamera), following the player. The Gepard (spaag-model.js: flat colours like the other vehicles, ~5500 and
+//               ~2000 triangles: the detailed mesh only when the camera is within SPAAG_LOD_DIST, nothing when it is out of the picture, see updateSpaag())
 //               has been put at the SIDE of the road, FAR enough (SIDE_DIST) and a little behind the car, so that the chase camera doesn't see
 //               it appear. The player (the stick man of the Monument effect, stick-man.js) climbs out on that side, walks over, climbs up
 //               the gun's hull and disappears into the turret.
@@ -47,6 +48,10 @@ const SIDE_DISTS = [1050, 1350, 1750];   // how far from the car's middle the Ge
 const ALONG = [-260, -120];          // ... and how far ahead (negative = behind) of the car, random in range
 const SPAAG_HALF_W = 155, SPAAG_HALF_L = 280;   // the hull's footprint (spaag.json: 310 wide, ~560 long)
 const SPAAG_TOP = 195;               // height of the turret roof, where the crew goes in (the man's feet)
+// what is drawn of it (updateSpaag): the camera's distance for the detailed mesh, a bound round the hull, and the widest the picture can be
+const SPAAG_LOD_DIST = 800, SPAAG_LOD_HYST = 0.12;
+const SPAAG_MID = 100, SPAAG_RADIUS = 360;
+const SPAAG_VIEW_HALF = 62 * Math.PI / 180;          // (the picture is 74.5 degrees across at 760x500, ~85 at 16:9, ~100 at 21:9: half of that, with margin)
 const MAX_SLOPE = 110;               // the ground under the vehicle may vary this much (and from the road's height)
 const DOOR_OUT = 112;                // the man steps out this far from the middle of the car
 const WALK_SPEED = 270;              // units/s
@@ -144,17 +149,64 @@ function chooseSpot(ctx, p) {
   return null;
 }
 
+/**
+ * The Gepard exists as every level of detail of the model (spaag.json: ~5500 and ~2000 triangles), all hidden but at most one: see
+ * updateSpaag(). Every drawn triangle costs ~8 us a frame, so the 5500 are only drawn when the camera is close.
+ */
 function spawnSpaag(ctx, spot) {
   const { game, state } = ctx;
-  const lod = loading.model.lods[0];
-  const n = game.spawnProp(lod.verts, lod.tris, loading.model.pal);
-  if (n < 0) return false;
-  game.setPropSingleSided(n);
-  setProp(ctx, n, "x", spot.x); setProp(ctx, n, "z", spot.z); setProp(ctx, n, "y", spot.y);
-  setProp(ctx, n, "rotationY", spot.yaw * rad2deg);
-  setProp(ctx, n, "rotationX", spot.pitch * rad2deg);
-  state.spaag = n;
+  const meshes = [];
+  for (const lod of loading.model.lods) {
+    const n = game.spawnProp(lod.verts, lod.tris, loading.model.pal);
+    if (n < 0) { for (const m of meshes) game.dropProp(m); return false; }
+    game.setPropSingleSided(n);
+    setProp(ctx, n, "visible", false);
+    setProp(ctx, n, "x", spot.x); setProp(ctx, n, "z", spot.z); setProp(ctx, n, "y", spot.y);
+    setProp(ctx, n, "rotationY", spot.yaw * rad2deg);
+    setProp(ctx, n, "rotationX", spot.pitch * rad2deg);
+    meshes.push(n);
+  }
+  state.spaagMeshes = meshes;
+  state.spaag = meshes[0];
+  state.spaagShown = -1;
+  state.spaagHold = false;
+  updateSpaag(ctx);
   return true;
+}
+
+/** Shows level of detail `lod` of the Gepard (0 = the most detailed; -1 = none). Only changes what changed. */
+function showSpaag(ctx, lod) {
+  const { state } = ctx;
+  if (!state.spaagMeshes || state.spaagShown === lod) return;
+  state.spaagMeshes.forEach((n, i) => { if ((i === lod) !== (i === state.spaagShown)) setProp(ctx, n, "visible", i === lod); });
+  state.spaagShown = lod;
+}
+
+/**
+ * Which mesh of the Gepard is drawn, by where the camera is: nothing if it is out of the picture (behind the camera or to the side: the
+ * game still projects every triangle of a mesh that is visible, drawn or not), the detailed one when the camera is near, the simple
+ * one beyond SPAAG_LOD_DIST. (Not while the gun interface is up: it is under it and stays hidden.)
+ */
+function updateSpaag(ctx) {
+  const { state } = ctx;
+  if (!state.spaagMeshes || state.spaagHold) return;
+  const v = state.view, s = state.spot;
+  if (!v || !s) { showSpaag(ctx, 0); return; }
+  const dx = s.x - v.pos.x, dy = s.y + SPAAG_MID - v.pos.y, dz = s.z - v.pos.z;
+  const fx = v.look.x - v.pos.x, fy = v.look.y - v.pos.y, fz = v.look.z - v.pos.z;
+  const d = Math.hypot(dx, dy, dz) || 1, fl = Math.hypot(fx, fy, fz) || 1;
+  const angle = Math.acos(clamp((dx * fx + dy * fy + dz * fz) / (d * fl), -1, 1));
+  const visible = d < SPAAG_RADIUS * 1.3 || angle < SPAAG_VIEW_HALF + Math.asin(Math.min(1, SPAAG_RADIUS / d));
+  if (!visible) { showSpaag(ctx, -1); return; }
+  const last = state.spaagMeshes.length - 1;
+  const near = d < SPAAG_LOD_DIST * (state.spaagShown === 0 ? 1 + SPAAG_LOD_HYST : 1 - SPAAG_LOD_HYST);
+  showSpaag(ctx, near ? 0 : Math.min(1, last));
+}
+
+/** Moves the free camera and remembers where it is (updateSpaag). */
+function setCam(ctx, pos, look) {
+  ctx.state.view = { pos, look };
+  ctx.game.setFreeCamera(pos, look);
 }
 
 // -- the sequence --------------------------------------------------------------------------------------------------------------------
@@ -230,7 +282,7 @@ function followCamera(ctx, dt) {
   if (floor != null) want.y = Math.max(want.y, floor + 70);
   const kp = 1 - Math.exp(-dt / CAM_POS_TAU), kl = 1 - Math.exp(-dt / CAM_LOOK_TAU);
   for (const k of ["x", "y", "z"]) { state.camPos[k] += (want[k] - state.camPos[k]) * kp; state.camLook[k] += (look[k] - state.camLook[k]) * kl; }
-  game.setFreeCamera(state.camPos, state.camLook);
+  setCam(ctx, state.camPos, state.camLook);
 }
 
 /** The game's own chase camera's pose behind the (stopped) car. */
@@ -280,7 +332,8 @@ function startGun(ctx) {
   state.phaseMs = 0;
   emit(ctx, "gun");
   muteGame(ctx);
-  if (state.spaag != null && state.spaag >= 0) setProp(ctx, state.spaag, "visible", false);    // (it is under the interface: ~5500 triangles cost ~17 ms a frame)
+  state.spaagHold = true;
+  showSpaag(ctx, -1);                                                                            // (it is under the interface: ~5500 triangles cost ~17 ms a frame)
   state.ui = new SpaagInterface({
     stage: document.getElementById("stage") || document.body,
     sounds,
@@ -297,7 +350,8 @@ function endGun(ctx, hit) {
   ui?.destroy();
   state.ui = null;
   unmuteGame(ctx);
-  if (state.spaag != null && state.spaag >= 0) setProp(ctx, state.spaag, "visible", true);
+  state.spaagHold = false;
+  updateSpaag(ctx);
   state.hit = hit;
   emit(ctx, hit ? "destroyed" : "lost");
   ctx.log?.(hit ? "drone shot down" : "drone got away");
@@ -320,7 +374,8 @@ function finish(ctx) {
 
 function dropSpaag(ctx) {
   const { game, state } = ctx;
-  if (state.spaag != null && state.spaag >= 0) game.dropProp(state.spaag);
+  for (const n of state.spaagMeshes || []) game.dropProp(n);
+  state.spaagMeshes = null;
   state.spaag = null;
   for (const n of state.walker?.propNumbers || []) game.dropProp(n);
   state.walker = null;
@@ -353,9 +408,10 @@ function frame(ctx, now) {
       const e = k * k * (3 - 2 * k);
       const to = chasePose(ctx), from = state.camFrom;
       const mix = (a, b) => ({ x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e, z: a.z + (b.z - a.z) * e });
-      game.setFreeCamera(mix(from.pos, to.pos), mix(from.look, to.look));
+      setCam(ctx, mix(from.pos, to.pos), mix(from.look, to.look));
       if (k >= 1) finish(ctx);
     }
+    if (state.phase === "walkIn" || state.phase === "walkOut" || state.phase === "camBack") updateSpaag(ctx);
   } catch (err) {
     console.error("[chaos] cheapest_american_drone frame failed:", err);
     state.errors = (state.errors || 0) + 1;
@@ -456,7 +512,7 @@ function skyFrame(ctx) {
   if (t >= tBack && state.dutyShown === true) { state.dutyShown = "gone"; game.hideGuide(); }
   const pose = skyPose(ctx, Math.min(t, tEnd));
   sky.pose = pose;
-  game.setFreeCamera(pose.pos, pose.look);
+  setCam(ctx, pose.pos, pose.look);
   if (t >= tEnd) {
     dropPlane(ctx);
     startWalkSequence(ctx);
@@ -482,7 +538,7 @@ function begin(ctx) {
   state.last = performance.now();
   state.raf = requestAnimationFrame((t) => { state.last = t; frame(ctx, t); });
   if (spawnPlane(ctx)) {
-    game.setFreeCamera(state.camPos, state.camLook);
+    setCam(ctx, state.camPos, state.camLook);
     startSky(ctx);
   } else {
     startWalkSequence(ctx);
@@ -507,7 +563,7 @@ function startWalkSequence(ctx) {
   if (!state.walker) return fail("stick man failed");
   state.gy = spot.carY;
   // the camera is where the chase camera stands (state.camPos / camLook, set in begin) and moves to follow the man
-  game.setFreeCamera(state.camPos, state.camLook);
+  setCam(ctx, state.camPos, state.camLook);
   state.phase = "walkIn";
   state.phaseMs = 0;
   startWalkIn(ctx);
@@ -525,6 +581,7 @@ export default {
     const { state, game, bridge } = ctx;
     Object.assign(state, {
       phase: "load", phaseMs: 0, brakeMs: 0, last: 0, raf: 0, spaag: null, walker: null, spot: null, p: null, route: null, ui: null,
+      spaagMeshes: null, spaagShown: -1, spaagHold: false, view: null,
       paused: false, volume: null, claim: null, freezeAt: 0, brakeAt: 0, engageMs: 0, clockFixed: false, hit: false, los: null, gy: 0, errors: 0,
       sky: null, chase: null, warnMs: 0, dutyShown: false,
     });

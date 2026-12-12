@@ -12,9 +12,12 @@
 //   engine acceleration x2.5, so the cap is reached in well under a second instead of 2.5 s. The physics layer's grip
 //   speed is raised with the cap, so the electric car handles like the normal one at its own top speed.
 // * Poles: flat-coloured props (spawnProp) on a fixed lattice along the track's waypoint path (every
-//   POLE_SPACING units, both sides), made when they come into view ahead and dropped when well behind. The path
+//   POLE_SPACING units, both sides), worked out when they come into range ahead and forgotten when well behind. The path
 //   only roughly follows the road at turns, so each pole's sideways spot is checked against the terrain map and
 //   moved onto the actual verge (or left out) where a fixed offset would put it on the asphalt (poleLats()).
+//   A pole only has a mesh while it can be seen (cullPoles(): every drawn triangle costs frame time): the full pole within NEAR_DIST,
+//   a simple one (shaft, arm, charger box) farther out, none behind the car or off to the side beyond the picture. Meshes are drawn
+//   single-sided and pooled (built once, hidden and reused), so driving along does not build meshes all the time.
 // * Charging: the car's sideways position relative to the path is measured every frame. Beyond OUTER_RIGHT or
 //   OUTER_LEFT (player's right / left, the outer lane of each carriageway) the fuel goes up CHARGE_PER_SECOND per
 //   second. Skipped while the game is putting the car back on the track (isCarOut).
@@ -65,8 +68,16 @@ const EDGE_INSIDE = 500;                      // road ending this much short of 
 const POLE_SPACING = 2400;                    // along the path (stretched a little so the loop closes evenly)
 const AHEAD = 22000, BEHIND = 4000;           // poles exist this far ahead of / behind the car along the path
 const SYNC_MS = 200;                          // how often the set of poles is brought up to date
-const MAX_NEW_PER_SYNC = 2;                   // poles made per sync (a pole is two meshes)
+const MAX_NEW_PER_SYNC = 2;                   // pole stations worked out per sync (cheap: a terrain scan and a height, no mesh)
 const POLE_H = 560;
+// Every drawn triangle costs ~8 us of frame time (see memory: pv3d-render-cost), so a pole only exists as a mesh while it can be seen:
+const CULL_MS = 100;                          // how often the poles' visibility is brought up to date
+const NEAR_DIST = 6000;                       // nearer than this the full pole (88 triangles), farther the simple one (36)
+const NEAR_HYST = 600;                        // (a pole swaps back only this much inside the limit, so it doesn't flicker between the two)
+const CULL_BEHIND = -700;                     // a pole further behind the car than this is behind the chase camera
+const CULL_SLOPE = 2.2, CULL_SIDE = 2100;     // seen from the car, a pole is out of view beyond |sideways| = ahead * SLOPE + SIDE (66 degrees: wider than
+                                              // the picture, as the chase camera lags the car's heading in a drift; plus the poles' distance from the road)
+const MAX_MESH_PER_PASS = 2;                  // meshes made per pass (building one takes a few ms), nearest poles first; the rest follow next pass
 
 const rad2deg = 180 / Math.PI;
 
@@ -80,31 +91,47 @@ const PALETTE = [
   0x58d68d,                           // 10 lamp
 ];
 
-function buildPole() {
+/**
+ * The pole as a mesh for spawnProp. Drawn SINGLE-SIDED (game.setPropSingleSided: the faces that point away are not drawn at all, which
+ * halves the triangles that are drawn): Papervision's front faces are wound clockwise seen from outside, so every triangle is wound by
+ * its outward direction (`out`). `far` = the simple version for distance (shaft, cross arm and charger box: what can still be seen from
+ * 6000+ units; the insulators, lamp band and bolt are a pixel or two there): 36 triangles instead of 88.
+ */
+function buildPole(far = false) {
   const verts = [], tris = [];
+  const tri = (ia, ib, ic, col, out) => {
+    const A = ia * 3, B = ib * 3, C = ic * 3;
+    const ux = verts[B] - verts[A], uy = verts[B + 1] - verts[A + 1], uz = verts[B + 2] - verts[A + 2];
+    const wx = verts[C] - verts[A], wy = verts[C + 1] - verts[A + 1], wz = verts[C + 2] - verts[A + 2];
+    const n = [uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx];
+    if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] > 0) [ib, ic] = [ic, ib];      // counter-clockwise from outside = a back face here
+    tris.push(ia, ib, ic, col);
+  };
   // box from x0..x1, y0..y1, z0..z1; colours for [+x, -x, top, +z, -z]
   const box = (x0, x1, y0, y1, z0, z1, c) => {
     const b = verts.length / 3;
     for (const y of [y0, y1]) for (const z of [z0, z1]) for (const x of [x0, x1]) verts.push(x, y, z);
     // index = (y1 ? 4 : 0) + (z1 ? 2 : 0) + (x1 ? 1 : 0)
-    const f = (a, p, q, r, col) => tris.push(b + a, b + p, b + q, col, b + a, b + q, b + r, col);
-    f(1, 3, 7, 5, c[0]);      // +x
-    f(0, 2, 6, 4, c[1]);      // -x
-    f(4, 5, 7, 6, c[2]);      // top
-    f(2, 3, 7, 6, c[3]);      // +z
-    f(0, 1, 5, 4, c[4]);      // -z
+    const f = (a, p, q, r, col, out) => { tri(b + a, b + p, b + q, col, out); tri(b + a, b + q, b + r, col, out); };
+    f(1, 3, 7, 5, c[0], [1, 0, 0]);      // +x
+    f(0, 2, 6, 4, c[1], [-1, 0, 0]);     // -x
+    f(4, 5, 7, 6, c[2], [0, 1, 0]);      // top
+    f(2, 3, 7, 6, c[3], [0, 0, 1]);      // +z
+    f(0, 1, 5, 4, c[4], [0, 0, -1]);     // -z
   };
   box(-14, 14, 0, POLE_H, -14, 14, [0, 1, 2, 0, 1]);                         // shaft
   box(-95, 95, POLE_H - 90, POLE_H - 68, -9, 9, [0, 1, 2, 0, 1]);            // cross arm
-  for (const x of [-80, 0, 80]) box(x - 7, x + 7, POLE_H - 68, POLE_H - 30, -7, 7, [3, 4, 3, 3, 4]);   // insulators
+  if (!far) for (const x of [-80, 0, 80]) box(x - 7, x + 7, POLE_H - 68, POLE_H - 30, -7, 7, [3, 4, 3, 3, 4]);   // insulators
   box(-34, 34, 150, 340, -26, 26, [5, 6, 7, 5, 6]);                          // charger box on the shaft
+  if (far) return { verts, tris };
   box(-36, 36, 322, 340, -28, 28, [10, 10, 10, 10, 10]);                     // green lamp band under the top
   // lightning bolt on both road-facing sides of the box: two triangles (z, y) zig-zag
   for (const x of [-37, 37]) {
     const b = verts.length / 3;
     const pts = [[-8, 306], [16, 306], [2, 236], [-16, 244], [12, 244], [-6, 168]];
     for (const [z, y] of pts) verts.push(x, y, z);
-    tris.push(b, b + 1, b + 2, 8, b + 3, b + 4, b + 5, 8);
+    tri(b, b + 1, b + 2, 8, [x, 0, 0]);
+    tri(b + 3, b + 4, b + 5, 8, [x, 0, 0]);
   }
   return { verts, tris };
 }
@@ -339,10 +366,14 @@ function poleLats(ctx, fr) {
   return [place(POLE_LAT_RIGHT, a, a === 0), place(POLE_LAT_LEFT, b, b === road.length - 1)];
 }
 
-function spawnPole(ctx, route, k) {
+/**
+ * A pole station (both sides of the road at path position k): where its poles stand. No mesh is made here; cullPoles() gives a pole a mesh
+ * while it is in view and takes it away again when it is not (the meshes are pooled, see takeMesh()).
+ */
+function makeStation(ctx, route, k) {
   const { bridge, game, state } = ctx;
   const fr = frameAtS(route, k * route.spacing);
-  const ns = [];
+  const poles = [];
   let lats = route.lats.get(k);
   if (!lats) route.lats.set(k, (lats = poleLats(ctx, fr)));
   for (const lat of lats) {
@@ -350,24 +381,44 @@ function spawnPole(ctx, route, k) {
     const x = fr.x - fr.sz * lat, z = fr.z + fr.sx * lat;
     const y = bridge.call(game.client("m_Terrain.GetHeightInfo"), [x, z]);
     if (typeof y !== "number") continue;      // off the map
-    const n = game.spawnProp(state.pole.verts, state.pole.tris, PALETTE);
-    if (n < 0) {
-      if (!state.warned) ctx.log?.("pole failed: " + game.getPhysics("lastError"));
-      state.warned = true;
-      continue;
-    }
-    const m = `${PHYS}::props.${n}`;
-    bridge.set(`${m}.x`, x);
-    bridge.set(`${m}.y`, y);
-    bridge.set(`${m}.z`, z);
-    bridge.set(`${m}.rotationY`, Math.atan2(-fr.sx, -fr.sz) * rad2deg);
-    ns.push(n);
+    poles.push({ x, y, z, rot: Math.atan2(-fr.sx, -fr.sz) * rad2deg, mode: null, mesh: -1 });
   }
-  state.poles.set(k, ns);
+  state.poles.set(k, poles);
 }
 
-function dropPole(ctx, k) {
-  for (const n of ctx.state.poles.get(k) || []) ctx.game.dropProp(n);
+const setVisible = (ctx, n, on) => ctx.bridge.set(`${PHYS}::props.${n}.visible`, on);
+
+/** A mesh for a pole: a hidden one from the pool, or a new one (built once, then reused for the rest of the effect). -1 if it can't be made. */
+function takeMesh(ctx, far) {
+  const { game, state } = ctx;
+  const free = far ? state.freeFar : state.freeNear;
+  if (free.length) return free.pop();
+  const m = far ? state.poleFar : state.pole;
+  const n = game.spawnProp(m.verts, m.tris, PALETTE);
+  if (n < 0) {
+    if (!state.warned) ctx.log?.("pole failed: " + game.getPhysics("lastError"));
+    state.warned = true;
+    return -1;
+  }
+  game.setPropSingleSided(n);
+  setVisible(ctx, n, false);
+  state.meshes.push(n);
+  state.meshFar.set(n, far);
+  return n;
+}
+
+/** The pole lets go of its mesh: hidden, and back in the pool. */
+function giveBack(ctx, pole) {
+  if (pole.mesh < 0) return;
+  const { state } = ctx;
+  setVisible(ctx, pole.mesh, false);
+  (state.meshFar.get(pole.mesh) ? state.freeFar : state.freeNear).push(pole.mesh);
+  pole.mesh = -1;
+  pole.mode = null;
+}
+
+function dropStation(ctx, k) {
+  for (const pole of ctx.state.poles.get(k) || []) giveBack(ctx, pole);
   ctx.state.poles.delete(k);
 }
 
@@ -380,15 +431,55 @@ function syncPoles(ctx, on) {
     const hi = on.dir > 0 ? on.s + AHEAD : on.s + BEHIND;
     for (let u = Math.ceil(lo / route.spacing); u <= Math.floor(hi / route.spacing); u++) want.add(((u % route.count) + route.count) % route.count);
   }
-  for (const k of [...state.poles.keys()]) if (!want.has(k)) dropPole(ctx, k);
+  for (const k of [...state.poles.keys()]) if (!want.has(k)) dropStation(ctx, k);
   let made = 0;
   // nearest to the car first
   const order = [...want].filter((k) => !state.poles.has(k));
   if (on) order.sort((a, b) => Math.abs(distS(route, a, on.s)) - Math.abs(distS(route, b, on.s)));
   for (const k of order) {
     if (made >= MAX_NEW_PER_SYNC) break;
-    spawnPole(ctx, route, k);
+    makeStation(ctx, route, k);
     made++;
+  }
+}
+
+/**
+ * Brings the poles' meshes up to date for a car at p (x, z, heading hx, hz): a pole in view gets the full or the simple mesh by its distance,
+ * one that is not (behind the car, or off to the side beyond the picture) gives its mesh back. Only what changed is written to the game.
+ */
+function cullPoles(ctx, p) {
+  const { state } = ctx;
+  const hl = Math.hypot(p.hx, p.hz) || 1, hx = p.hx / hl, hz = p.hz / hl;
+  const need = [];
+  for (const list of state.poles.values()) {
+    for (const pole of list) {
+      const dx = pole.x - p.x, dz = pole.z - p.z;
+      const ahead = dx * hx + dz * hz, side = Math.abs(-dx * hz + dz * hx), d = Math.hypot(dx, dz);
+      if (!(ahead > CULL_BEHIND && side < ahead * CULL_SLOPE + CULL_SIDE)) { giveBack(ctx, pole); continue; }
+      const near = pole.mode === "near" ? d < NEAR_DIST + NEAR_HYST : d < NEAR_DIST - NEAR_HYST * (pole.mode === "far" ? 1 : 0);
+      const mode = near ? "near" : "far";
+      if (mode === pole.mode) continue;
+      need.push({ pole, mode, d });
+    }
+  }
+  need.sort((a, b) => a.d - b.d);                      // nearest first
+  let built = 0;
+  for (const { pole, mode } of need) {
+    const far = mode === "far";
+    const pooled = (far ? state.freeFar : state.freeNear).length > 0;
+    if (!pooled && built >= MAX_MESH_PER_PASS) continue;   // a new mesh costs a few ms: the rest next pass (a pole that has a mesh keeps it meanwhile)
+    giveBack(ctx, pole);                                   // (the other kind, if it had one)
+    const n = takeMesh(ctx, far);
+    if (n < 0) continue;
+    if (!pooled) built++;
+    const m = `${PHYS}::props.${n}`;
+    ctx.bridge.set(`${m}.x`, pole.x);
+    ctx.bridge.set(`${m}.y`, pole.y);
+    ctx.bridge.set(`${m}.z`, pole.z);
+    ctx.bridge.set(`${m}.rotationY`, pole.rot);
+    setVisible(ctx, n, true);
+    pole.mesh = n;
+    pole.mode = mode;
   }
 }
 
@@ -410,8 +501,13 @@ export default {
     state.base = null;
     state.ownMat = bridge.num("common.RGameCommon::g_TrackID", 1) !== 1;
     if (state.ownMat) ensureAtlases();
-    state.poles = new Map();
+    state.poles = new Map();               // station k -> its poles ({ x, y, z, rot, mode, mesh })
     state.pole = buildPole();
+    state.poleFar = buildPole(true);
+    state.meshes = [];                     // every pole mesh made (dropped at the end)
+    state.meshFar = new Map();             // mesh -> is it the simple one
+    state.freeNear = []; state.freeFar = [];   // meshes not in use (hidden)
+    state.cullAcc = CULL_MS;
     state.path = readPath(ctx);
     state.route = state.path.length >= 4 ? buildRoute(state.path) : null;
     state.syncAcc = SYNC_MS;
@@ -476,9 +572,16 @@ export default {
     state.lat = on.lat;
 
     state.syncAcc += dtMs;
+    state.cullAcc += dtMs;
+    let moved = false;
     if (state.syncAcc >= SYNC_MS) {
       state.syncAcc = 0;
       syncPoles(ctx, on);
+      moved = true;
+    }
+    if (moved || state.cullAcc >= CULL_MS) {
+      state.cullAcc = 0;
+      cullPoles(ctx, p);
     }
 
     // charging: the outermost lane on either side of the road
@@ -499,7 +602,8 @@ export default {
 
   stop(ctx) {
     const { bridge, game, state } = ctx;
-    for (const k of [...(state.poles?.keys() || [])]) dropPole(ctx, k);   // only our own props: other effects share the list
+    for (const n of state.meshes || []) game.dropProp(n);   // only our own props: other effects share the list
+    state.meshes = []; state.freeNear = []; state.freeFar = []; state.poles = new Map();
     state.crash?.finish();                 // ended mid-crash: put the car back, remove the loose wheels
     for (const n of state.bolts || []) game.dropProp(n);
     state.bolts = null;

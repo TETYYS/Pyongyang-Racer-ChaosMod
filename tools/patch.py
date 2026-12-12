@@ -33,6 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import carphysics  # noqa: E402
+import endscreen  # noqa: E402
 import loadspeed  # noqa: E402
 import tracks  # noqa: E402
 import violations  # noqa: E402
@@ -396,6 +397,12 @@ def build_bridge_abc(document_class: str) -> bytes:
     abc.instances.append(trk_inst)
     abc.classes.append(trk_class)
 
+    # chaosmod.EndScreen (static-only, see tools/endscreen.py)
+    end = endscreen.build_class(b, PUB)
+    end_inst, end_class = end.build(SD)
+    abc.instances.append(end_inst)
+    abc.classes.append(end_class)
+
     # script initializer: define all classes
     script_init = b.method(0, "")
     code = [("getlocal0",), ("pushscope",),
@@ -412,7 +419,9 @@ def build_bridge_abc(document_class: str) -> bytes:
              ("getscopeobject", 0), ("getlex", q_object), ("pushscope",), ("getlex", q_object),
              ("newclass", 3), ("popscope",), ("initproperty", faces.qname),
              ("getscopeobject", 0), ("getlex", q_object), ("pushscope",), ("getlex", q_object),
-             ("newclass", 4), ("popscope",), ("initproperty", trk.qname), ("returnvoid",)]
+             ("newclass", 4), ("popscope",), ("initproperty", trk.qname),
+             ("getscopeobject", 0), ("getlex", q_object), ("pushscope",), ("getlex", q_object),
+             ("newclass", 5), ("popscope",), ("initproperty", end.qname), ("returnvoid",)]
     b.body(script_init, code, 3, 1, 1, 2 + len(q_supers))
     abc.scripts.append(Script(script_init, [
         Trait(bridge_name, TRAIT_CLASS, 0, slot_id=1, index=0),
@@ -420,6 +429,7 @@ def build_bridge_abc(document_class: str) -> bytes:
         Trait(phys.qname, TRAIT_CLASS, 0, slot_id=3, index=2),
         Trait(faces.qname, TRAIT_CLASS, 0, slot_id=4, index=3),
         Trait(trk.qname, TRAIT_CLASS, 0, slot_id=5, index=4),
+        Trait(end.qname, TRAIT_CLASS, 0, slot_id=6, index=5),
     ]))
     return abc.encode()
 
@@ -450,7 +460,9 @@ def main():
     loadspeed.hook_game(abc, print)
     tracks.hook_game(abc, print)
     violations.hook_game(abc, print)
+    endscreen.hook_game(abc, print)
     violations.patch_swf(swf, print)
+    endscreen.patch_swf(swf, print)
     game_tag.data = Swf.make_doabc(name, abc.encode(), flags).data
 
     bridge = Swf.make_doabc("chaosmod", build_bridge_abc(DOCUMENT_CLASS), 1)

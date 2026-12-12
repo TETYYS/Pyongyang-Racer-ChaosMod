@@ -23,6 +23,7 @@ import honkBoost from "./honk-boost.js";
 import ambush from "./ambush.js";
 import nosNitro from "./nos-nitro.js";
 import cheapestAmericanDrone from "./cheapest-american-drone.js";
+import trollMine from "./troll-mine.js";
 
 export default [
   fuelLeak,
@@ -46,4 +47,5 @@ export default [
   ambush,
   nosNitro,
   cheapestAmericanDrone,
+  trollMine,
 ];

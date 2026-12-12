@@ -4,8 +4,9 @@
 // * Where: on any road of the level (also ones the race doesn't use, or that you have already driven through), the FARTHEST road spot
 //   (up to MAX_DIST) with a clear line of sight from its launcher to your car where it is now: chaos/los.js tests lines against the
 //   level's drawn meshes (buildings, hills, landmarks); the spots and that data are made by tools/ambush/los.py. The search tests spots
-//   from the farthest in, a few milliseconds a frame; among the first SEARCH_KEEP that see you, one that also sees where you will be in
-//   PREDICT_S (straight on at your speed) is taken first. The vehicle appears at that spot's drive-in point (grass nearby, else further
+//   from the farthest in, a few milliseconds a frame, those AHEAD of the car first (the half of the level it is facing: you see the
+//   vehicle there; only if none of them sees you are the ones behind used); among the first SEARCH_KEEP that see you, one that also sees
+//   where you will be in PREDICT_S (straight on at your speed) is taken first. The vehicle appears at that spot's drive-in point (grass nearby, else further
 //   along the road), drives to the spot (tracks: it can turn on the spot, and slows down for sharp turns) and turns to face you.
 // * It fires the moment it is in position, facing you and still seeing you (never at a car closer than MIN_FIRE_DIST). If it has not
 //   seen you for RELOCATE_MS it drives back out and another spot is searched for. The
@@ -27,14 +28,15 @@
 // * The missile steers slightly towards your car's current position (MISSILE_HOMING rad/s) until it is HOMING_MIN away.
 // * Events: `ambush` ({ phase: "spawn" (distance) | "ready" | "fire" | "hit" | "destroyed" | "near" | "miss" | "leave" | "destroyed_vehicle", ... }).
 //
-// Meshes (game props): the vehicle three times (LOD_DIST: detailed ~4000 triangles near, ~2000 in between, ~1000 far away; drawn single-
+// Meshes (game props): the vehicle four times (LOD_DIST: detailed ~4000 triangles near, ~2000 in between, ~1000 far away, and two boxes (20
+// triangles) beyond 20000; none of them while it is out of the camera's view, see maybeInView; drawn single-
 // sided, the light baked into their colours), the missile, its flames (one mesh: both side flames), the launch flashes, the fireball and smoke puffs. The vehicle and the missile are moved by the game's own tick (setMeshVelocity).
 
-import { playerPose } from "../track.js";
+import { playerPose, maybeInView } from "../track.js";
 import { loadLos } from "../los.js";
 import { sounds } from "../sound.js";
 import { collide } from "./heavy-traffic.js";
-import { loadM150, towFlames, toWorld } from "./ambush-model.js";
+import { loadM150, towFlames, toWorld, farBox } from "./ambush-model.js";
 import {
   PHYS, rad2deg, rand, clamp, setProp as set, heightAt, CAR_H, CAR_HALF_LEN, CAR_HALF_WID, HIT_PAD, spawnFx, dropFx, emitPuff, updatePuffs,
   placeFlame, launchRocket, flyRocket, haltRocket, stepExplosion, fireball, wreckStep, endWreck,
@@ -45,9 +47,12 @@ const ID = "ambush";
 const VEH_SCALE = 1;                           // the model is 100 units a metre: ~460 long (the player's car is ~300)
 const MISSILE_SCALE = 2.2;                     // the missile (1.1 m) is drawn bigger, so it can be seen coming
 const FLAME = { len: 85, r: 13, angle: 0.62 }; // the flight motor's flames (missile model units), angled out from the axis (rad)
-// nearer than LOD_DIST[0] the most detailed mesh is drawn, then the next, beyond the last the simplest. Cost measured at 60 fps (headless
-// Edge): ~4 us a triangle, i.e. ~+16 ms a frame for the detailed one, ~+7 ms for the middle one
-const LOD_DIST = [2800, 12000];
+// nearer than LOD_DIST[0] the most detailed mesh is drawn, then the next, beyond the last the simplest (farBox(): two boxes, 24 triangles, for
+// when it is a dozen pixels long; the ambush spot is often 20000+ away). Cost measured at 60 fps (headless Edge): ~4 us a triangle, i.e.
+// ~+16 ms a frame for the detailed one, ~+7 ms for the middle one, ~+4 ms for the 930-triangle one. Out of the camera's view (behind the
+// car, or off to the side beyond the picture) nothing of it is drawn at all (maybeInView).
+const LOD_DIST = [2800, 12000, 20000];
+const VIEW_RADIUS = 330;                        // the vehicle's bound (it is ~460 long) for that test
 const MAX_DIST = 55000;                         // the farthest spot it takes
 const MIN_DIST = 3000;                          // ... and the nearest
 const VEH_EYE = 230, CAR_EYE = 80;              // line of sight: from this high above its spot (the launcher) to this high above your car
@@ -107,7 +112,7 @@ function buildMeshes(ctx, model) {
   const own = [];
   const make = (m, pal) => { const n = game.spawnProp(m.verts, m.tris, pal); if (n >= 0) { own.push(n); set(ctx, n, "visible", false); } return n; };
   const v = {
-    lods: model.lods.map((l) => make(l, model.pal)),
+    lods: [...model.lods.map((l) => make(l, model.pal)), make(farBox(model.size), model.pal)],     // (the last is the two-box impostor)
     missile: make(model.missile, model.pal),
     flames: -1,
     own,
@@ -118,7 +123,7 @@ function buildMeshes(ctx, model) {
   set(ctx, v.missile, "scale", MISSILE_SCALE);
   set(ctx, v.flames, "scale", MISSILE_SCALE);
   state.mesh = v;
-  return own.every((n) => n >= 0) && own.length === model.lods.length + 2;   // the vehicle's levels of detail, the missile, its flames
+  return own.every((n) => n >= 0) && own.length === model.lods.length + 3;   // the vehicle's levels of detail and its impostor, the missile, its flames
 }
 
 /** Puts the vehicle's mesh (the one for this distance) where state.veh is, turned to its heading and tilted to the ground. */
@@ -133,12 +138,15 @@ function placeVehicle(ctx, p) {
   const d = Math.hypot(p.x - v.x, p.z - v.z);
   let lod = LOD_DIST.findIndex((r) => d < r);
   if (lod < 0) lod = LOD_DIST.length;
-  const show = m.lods[Math.min(lod, m.lods.length - 1)];
-  set(ctx, show, "y", v.y);
-  set(ctx, show, "rotationY", v.yaw * rad2deg);
-  set(ctx, show, "rotationX", v.pitch * rad2deg);
+  // not in the camera's picture: no mesh drawn (it keeps moving: the game moves all of them by their velocity)
+  const show = maybeInView(p, v.x, v.z, VIEW_RADIUS) ? m.lods[Math.min(lod, m.lods.length - 1)] : null;
+  if (show != null) {
+    set(ctx, show, "y", v.y);
+    set(ctx, show, "rotationY", v.yaw * rad2deg);
+    set(ctx, show, "rotationX", v.pitch * rad2deg);
+  }
   if (v.shown !== show) {
-    set(ctx, show, "visible", true);
+    if (show != null) set(ctx, show, "visible", true);
     if (v.shown != null) set(ctx, v.shown, "visible", false);
     v.shown = show;
   }
@@ -172,11 +180,13 @@ function startSearch(ctx, p) {
   const sp = Math.hypot(p.vx, p.vz) * 12;
   const fx = p.x + p.vx * 12 * PREDICT_S, fz = p.z + p.vz * 12 * PREDICT_S;     // straight on at your speed
   const cands = [];
+  const hl = Math.hypot(p.hx, p.hz) || 1, hx = p.hx / hl, hz = p.hz / hl;
   for (const s of state.los.spots) {
     const d = Math.hypot(s.x - p.x, s.z - p.z);
-    if (d >= MIN_DIST && d <= MAX_DIST) cands.push({ s, d });
+    // front: the spot is ahead of the car (in the half of the level the car is facing), where you can see the vehicle arrive
+    if (d >= MIN_DIST && d <= MAX_DIST) cands.push({ s, d, front: (s.x - p.x) * hx + (s.z - p.z) * hz > 0 });
   }
-  cands.sort((a, b) => b.d - a.d);
+  cands.sort((a, b) => (b.front - a.front) || (b.d - a.d));        // spots in front first, the farthest first within each
   state.search = { cands, i: 0, found: [], p: { x: p.x, y: eye, z: p.z }, f: sp > 200 ? { x: fx, y: heightAt(ctx, fx, fz) + CAR_EYE, z: fz } : null };
   state.phase = "search"; state.phaseMs = 0;
 }
@@ -192,7 +202,9 @@ function search(ctx) {
   }
   if (S.i < S.cands.length && S.found.length < SEARCH_KEEP) return false;
   const f = S.f;
-  state.pick = (f && S.found.find((c) => los.clear(c.s.x, c.s.y + VEH_EYE, c.s.z, f.x, f.y, f.z))) || S.found[0] || null;
+  // a spot in front of the car if there is any (the search went through those first); among them one that also sees where you will be
+  const pool = S.found.some((c) => c.front) ? S.found.filter((c) => c.front) : S.found;
+  state.pick = (f && pool.find((c) => los.clear(c.s.x, c.s.y + VEH_EYE, c.s.z, f.x, f.y, f.z))) || pool[0] || null;
   return true;
 }
 

@@ -26,7 +26,7 @@ const QUEUE_GAP_MS = 1500;        // pause between two queued cutscene-like effe
 export const DEFAULT_SETTINGS = {
   mode: "random",            // "twitch" = chat votes, "random" = no voting
   channel: "",
-  cycleSeconds: 30,          // time between effects (= length of a vote)
+  cycleSeconds: 20,         // time between effects (= length of a vote)
   resolution: "majority",    // "majority" | "proportional" (chance = share of votes)
   showVotesInGame: false,    // hide options from the streamer; the OBS overlay shows them
   disabled: {},              // effectId -> true
@@ -124,7 +124,7 @@ export class ChaosEngine extends EventTarget {
   }
 
   get cycleMs() {
-    return Math.max(5, Number(this.settings.cycleSeconds) || 30) * 1000;
+    return Math.max(5, Number(this.settings.cycleSeconds) || 20) * 1000;
   }
 
   get timerRunning() {

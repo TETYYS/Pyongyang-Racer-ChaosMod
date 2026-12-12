@@ -78,7 +78,7 @@ function heightAt(ctx, x, z) {
 }
 
 const set = (ctx, n, prop, v) => ctx.bridge.set(`${PHYS}::props.${n}.${prop}`, v);
-const turnTo = (cur, target, step) => {
+export const turnTo = (cur, target, step) => {
   const d = ((target - cur + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
   return cur + clamp(d, -step, step);
 };
@@ -171,7 +171,7 @@ function crossed(ctx, last, p) {
 
 // -- the man and his strip -------------------------------------------------------------------------------------------------------
 /** Sideways position of the player from the path near it (+ = left). */
-function playerLat(path, p) {
+export function playerLat(path, p) {
   const loc = locate(path, p);
   const prev = nextIdx(path, loc.t, -loc.dir);
   let sx = path[loc.t][0] - path[prev][0], sz = path[loc.t][1] - path[prev][1];

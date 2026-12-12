@@ -30,7 +30,7 @@ const MUZZLE_SPEED = 1050;         // m/s (35 mm Oerlikon KDA)
 const GRAVITY = 9.81;
 const SHELL_LIFE_S = 6.5;          // the rounds self-destruct after this
 const COOLDOWN_MS = 250;
-const TRACER_EVERY = 1;          // every round is a tracer
+const TRACER_EVERY = 1;          // every round is a tracer (drawn by drawShells: one tapered gradient ribbon + one glow ribbon each, no shadowBlur)
 const SPREAD = 0.0011;             // rad (1 sigma)
 const BARREL_X = 1.15, BARREL_Y = -0.3;   // the guns, sideways / up from the camera; they fire alternately
 const HIT_AXES = [10, 3.6, 7];     // m: half-width, half-height, half-length of the volume a round must pass through (the X-47B is 18.9 m wide, 11.6 m long; plus the fuze)
@@ -814,35 +814,93 @@ export class SpaagInterface {
     ctx.restore();
   }
 
+  /**
+   * The rounds' tracers. Each is drawn as ONE tapered ribbon (thin and faint at the tail, thick and bright at the head) filled with a linear
+   * gradient, plus one wider, fainter ribbon for the glow: two fills a round. (It used to be one stroke per trail segment, each with its own
+   * shadowBlur: ~28 blurred strokes a round, 25 rounds a frame, the most expensive thing the interface drew.) The head is a cached sprite.
+   */
   drawShells(ctx, B, focal, W, H, u) {
+    if (!this.shells.length) return;
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
-    ctx.lineCap = "round";
+    const margin = 60 * u;
     for (const sh of this.shells) {
       if (!sh.tracer) continue;
-      const pts = sh.trail.map((p) => this.project([p[0], p[1] - CAM_H, p[2]], B, focal, W, H));
+      const trail = sh.trail, n = trail.length;
       const fade = sh.dead ? 1 - clamp((sh.fade || 0) / 0.5, 0, 1) : 1;
-      for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1], b = pts[i];
-        if (!a || !b) continue;
-        const k = (i / pts.length) * fade;                // older = fainter
-        ctx.strokeStyle = `rgba(255,255,255,${Math.min(1, 1.1 * k).toFixed(3)})`;
-        ctx.lineWidth = (1.6 + 2.2 * k) * u;
-        ctx.shadowColor = "rgba(255,255,255,1)"; ctx.shadowBlur = 12 * u * k;
-        ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
+      if (fade <= 0 || !n) continue;
+      // the trail's points on screen, with their brightness k (older = fainter); a run is a stretch of points that are all in front of the camera
+      const xs = [], ys = [], ks = [];
+      let head = null, minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      for (let i = 0; i < n; i++) {
+        const p = trail[i];
+        const q = this.project([p[0], p[1] - CAM_H, p[2]], B, focal, W, H);
+        if (!q) { head = null; xs.length = 0; ys.length = 0; ks.length = 0; continue; }   // (behind the camera: only what follows is drawn)
+        xs.push(q[0]); ys.push(q[1]); ks.push(((i + 1) / n) * fade);
+        head = q;
+        if (q[0] < minX) minX = q[0]; if (q[0] > maxX) maxX = q[0];
+        if (q[1] < minY) minY = q[1]; if (q[1] > maxY) maxY = q[1];
+      }
+      if (maxX < -margin || minX > W + margin || maxY < -margin || minY > H + margin) continue;       // (all off the picture)
+      const m = xs.length;
+      if (m >= 2) {
+        const x0 = xs[0], y0 = ys[0], x1 = xs[m - 1], y1 = ys[m - 1];
+        if (Math.abs(x1 - x0) + Math.abs(y1 - y0) > 0.5) {
+          this.fillRibbon(ctx, xs, ys, ks, u, 6 * u, 0.22, x0, y0, x1, y1);     // the glow (the blur it replaces reached ~12 u at the head)
+          this.fillRibbon(ctx, xs, ys, ks, u, 0, 1.1, x0, y0, x1, y1);          // the streak itself
+        }
       }
       // the round itself: a bright, blooming head
-      const head = pts[pts.length - 1];
       if (head && !sh.dead) {
-        const r = 7 * u;
-        const g = ctx.createRadialGradient(head[0], head[1], 0, head[0], head[1], r);
-        g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.35, "rgba(235,235,235,0.8)"); g.addColorStop(1, "rgba(200,200,200,0)");
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(head[0], head[1], r, 0, TAU); ctx.fill();
+        const r = 7 * u, s = this.headSprite(r);
+        ctx.drawImage(s, head[0] - s.width / 2, head[1] - s.height / 2);
       }
     }
     ctx.restore();
+  }
+
+  /** Fills the tapered strip along the points (half width (1.6 + 2.2 k) u / 2 + extra k, brightness gain * k) with a gradient from tail to head. */
+  fillRibbon(ctx, xs, ys, ks, u, extra, gain, x0, y0, x1, y1) {
+    const m = xs.length;
+    const lx = [], ly = [], rx = [], ry = [];
+    for (let i = 0; i < m; i++) {
+      const a = Math.max(0, i - 1), b = Math.min(m - 1, i + 1);
+      let dx = xs[b] - xs[a], dy = ys[b] - ys[a];
+      const l = Math.hypot(dx, dy) || 1;
+      dx /= l; dy /= l;
+      const hw = 0.5 * (1.6 + 2.2 * ks[i]) * u + extra * ks[i];
+      lx.push(xs[i] - dy * hw); ly.push(ys[i] + dx * hw);
+      rx.push(xs[i] + dy * hw); ry.push(ys[i] - dx * hw);
+    }
+    const g = ctx.createLinearGradient(x0, y0, x1, y1);
+    g.addColorStop(0, `rgba(255,255,255,${Math.min(1, gain * ks[0]).toFixed(3)})`);
+    g.addColorStop(1, `rgba(255,255,255,${Math.min(1, gain * ks[m - 1]).toFixed(3)})`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(lx[0], ly[0]);
+    for (let i = 1; i < m; i++) ctx.lineTo(lx[i], ly[i]);
+    for (let i = m - 1; i >= 0; i--) ctx.lineTo(rx[i], ry[i]);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /** The round's bloom as a small picture, made once per size (a radial gradient per round per frame is slow). */
+  headSprite(r) {
+    const key = Math.round(r * 4);
+    this.heads ||= new Map();
+    let c = this.heads.get(key);
+    if (!c) {
+      const size = Math.ceil(r * 2) + 2;
+      c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const g = c.getContext("2d"), cx = size / 2;
+      const rg = g.createRadialGradient(cx, cx, 0, cx, cx, r);
+      rg.addColorStop(0, "rgba(255,255,255,1)"); rg.addColorStop(0.35, "rgba(235,235,235,0.8)"); rg.addColorStop(1, "rgba(200,200,200,0)");
+      g.fillStyle = rg;
+      g.beginPath(); g.arc(cx, cx, r, 0, TAU); g.fill();
+      this.heads.set(key, c);
+    }
+    return c;
   }
 
   drawExplosion(ctx, B, focal, W, H, u) {

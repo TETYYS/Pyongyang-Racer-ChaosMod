@@ -62,7 +62,17 @@ function box(verts, tris, [cx, cy, cz], [hx, hy, hz], col) {
   quad(0, 2, 6, 4); quad(1, 3, 7, 5);   // the two x faces
 }
 
-function poseMesh(pose, headAspect) {
+/** The folded strip between his hands: a black block with a yellow band. `c` = the middle of his hands (model space, y includes the lift). */
+function foldedStrip(m, c) {
+  box(m.verts, m.tris, c, [11, 7, 6], 1);
+  box(m.verts, m.tris, [c[0], c[1], c[2]], [4, 7.6, 6.6], 2);
+}
+
+/**
+ * The pose's mesh. `addPack(m, c)` draws what he holds (only in poses with `pack: true`) around `c`, the middle of his hands; Trollface, Mine
+ * (troll-mine.js) gives him a landmine instead of the strip.
+ */
+export function poseMesh(pose, headAspect, addPack = foldedStrip) {
   const s = skeleton({
     bow: pose.bow,
     headH: HEAD_WIDTH * headAspect,
@@ -77,11 +87,8 @@ function poseMesh(pose, headAspect) {
   });
   const m = meshOf(s.bars);
   if (pose.pack) {
-    // the folded strip between his hands: a black block with a yellow band
     const [r, l] = s.custom.hands;
-    const c = [(r[0] + l[0]) / 2, (r[1] + l[1]) / 2 + s.lift, -((r[2] + l[2]) / 2 + 5)];
-    box(m.verts, m.tris, c, [11, 7, 6], 1);
-    box(m.verts, m.tris, [c[0], c[1], c[2]], [4, 7.6, 6.6], 2);
+    addPack(m, [(r[0] + l[0]) / 2, (r[1] + l[1]) / 2 + s.lift, -((r[2] + l[2]) / 2 + 5)]);
   }
   return { ...m, head: s.head };
 }
@@ -109,16 +116,19 @@ export function stripSegment(len, depth, height, spike, col) {
 
 // -- the man -----------------------------------------------------------------------------------------------------------------
 export class StripMan {
-  /** `ctx` is the effect's context, `head` from loadGunmanHead(), `ground(x, z)` the terrain height. */
-  constructor(ctx, head, ground) {
+  /**
+   * `ctx` is the effect's context, `head` from loadGunmanHead(), `ground(x, z)` the terrain height. `opts` = { poses, addPack, pal } for a
+   * man with other poses / something else in his hands (see poseMesh; `pal` = the colours: 0 = his body, the rest the pack's).
+   */
+  constructor(ctx, head, ground, opts = {}) {
     const { game } = ctx;
     this.ctx = ctx;
     this.ground = ground;
-    this.poses = POSES.map((p) => poseMesh(p, head.aspect));
+    this.poses = (opts.poses || POSES).map((p) => poseMesh(p, head.aspect, opts.addPack));
     this.props = [];
     this.shown = null;
     const make = (verts, tris, pal) => { const n = game.spawnProp(verts, tris, pal); if (n >= 0) { this.props.push(n); this.#set(n, "visible", false); } return n; };
-    for (const p of this.poses) p.n = make(p.verts, p.tris, BODY_PAL);
+    for (const p of this.poses) p.n = make(p.verts, p.tris, opts.pal || BODY_PAL);
     this.headProp = game.spawnTexProp(head.verts, head.uvs, head.tris, head.pix, head.w, head.h);
     if (this.headProp >= 0) { this.props.push(this.headProp); this.#set(this.headProp, "visible", false); }
     for (const n of this.props) this.#set(n, "scale", SCALE);

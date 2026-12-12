@@ -74,6 +74,19 @@ export function frameAt(path, p, loc, dist) {
   return { x: spot.x, z: spot.z, sx, sz };
 }
 
+/**
+ * Could the thing at (x, z) be in the picture of the chase camera behind the car at pose p (x, z, hx, hz)? Meant for hiding meshes that can't
+ * be seen: the game projects every triangle of a visible mesh whether it is on screen or not (~8 us a triangle). Conservative: the camera
+ * stands ~200 behind the car and lags its heading in a drift, so the cone is 66 degrees to each side (the picture is 37 half-width at 4:3,
+ * ~50 at 21:9) and the thing may be `radius` big. Not for the free cameras of the cutscene effects.
+ */
+export function maybeInView(p, x, z, radius = 0) {
+  const hl = Math.hypot(p.hx, p.hz) || 1, hx = p.hx / hl, hz = p.hz / hl;
+  const dx = x - p.x, dz = z - p.z;
+  const ahead = dx * hx + dz * hz, side = Math.abs(-dx * hz + dz * hx);
+  return ahead > -700 - radius && side < Math.max(0, ahead) * 2.2 + 600 + radius;
+}
+
 /** World position of the sideways offset `lat` (+ = the player's left) in a frame. */
 export const worldAt = (fr, lat) => ({ x: fr.x - fr.sz * lat, z: fr.z + fr.sx * lat });
 
