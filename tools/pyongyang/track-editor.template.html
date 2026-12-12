@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pyongyang Track Editor</title>
+<style>
+  :root { --bg:#14171c; --panel:#1c2027; --line:#2e343e; --txt:#d8dde6; --dim:#8a93a3; --acc:#4cc38a; --warn:#ff9a2e; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:13px/1.4 system-ui,Segoe UI,sans-serif; overflow:hidden; }
+  #app { display:grid; grid-template-columns:272px 1fr; grid-template-rows:1fr 26px; height:100%; }
+  aside { grid-row:1/3; background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:10px 12px 16px; }
+  h1 { font-size:15px; margin:0 0 2px; }
+  h2 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:14px 0 6px; }
+  .sub { color:var(--dim); font-size:12px; margin-bottom:6px; }
+  main { position:relative; min-width:0; min-height:0; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; cursor:crosshair; touch-action:none; }
+  #status { grid-column:2; grid-row:2; background:var(--panel); border-top:1px solid var(--line); padding:3px 10px; color:var(--dim); font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button { background:#262c36; color:var(--txt); border:1px solid var(--line); border-radius:5px; padding:5px 9px; font:inherit; cursor:pointer; }
+  button:hover { background:#2f3642; }
+  button.on { background:var(--acc); color:#06210f; border-color:var(--acc); font-weight:600; }
+  button.primary { background:var(--acc); color:#06210f; border-color:var(--acc); font-weight:600; }
+  .row { display:flex; gap:6px; flex-wrap:wrap; margin:5px 0; align-items:center; }
+  .row > button { flex:1 1 auto; }
+  label { display:flex; align-items:center; gap:6px; margin:3px 0; cursor:pointer; }
+  input[type=range] { flex:1; }
+  input[type=number] { width:58px; background:#12151a; color:var(--txt); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
+  .sw { width:11px; height:11px; border-radius:2px; display:inline-block; flex:none; }
+  .help { color:var(--dim); font-size:12px; }
+  .help b { color:var(--txt); font-weight:600; }
+  kbd { background:#262c36; border:1px solid var(--line); border-radius:3px; padding:0 4px; font:11px ui-monospace,Consolas,monospace; }
+  #toast { position:absolute; left:50%; top:12px; transform:translateX(-50%); background:#000c; border:1px solid var(--line); padding:6px 12px; border-radius:6px; opacity:0; transition:opacity .25s; pointer-events:none; }
+  #toast.show { opacity:1; }
+  #wp { background:#12151a; border:1px solid var(--line); border-radius:5px; padding:6px 8px; min-height:52px; color:var(--dim); }
+  #wp b { color:var(--txt); }
+</style>
+</head>
+<body>
+<div id="app">
+<aside>
+  <h1>Pyongyang track editor</h1>
+  <div class="sub">Reset zone (mask) and centreline (waypoints) of <code>1.dat</code></div>
+
+  <h2>Tool</h2>
+  <div class="row">
+    <button id="t-brush" class="on" title="B">Brush</button>
+    <button id="t-line" title="L">Line</button>
+    <button id="t-rect" title="R">Rectangle</button>
+    <button id="t-wp" title="V">Waypoints</button>
+  </div>
+  <div class="row">
+    <button id="m-road" class="on" title="X toggles">Paint road</button>
+    <button id="m-out" title="X toggles">Erase (reset zone)</button>
+  </div>
+  <label>Brush <input id="size" type="range" min="1" max="40" value="1"><span id="sizev">1</span> cells</label>
+
+  <h2>Show</h2>
+  <label><input type="checkbox" id="l-mesh" checked><span class="sw" style="background:#8d8f96"></span>Drawn map (asphalt, grass, buildings)</label>
+  <label style="margin-left:23px"><input type="checkbox" id="l-tex" checked>…with the road / grass pictures</label>
+  <label><input type="checkbox" id="l-mask" checked><span class="sw" style="background:#27d17a"></span>Road mask (green)</label>
+  <label style="margin-left:23px" class="help">opacity <input type="range" id="ov-a" min="10" max="100" value="55"></label>
+  <label><input type="checkbox" id="l-out"><span class="sw" style="background:#e04848"></span>Tint reset zone</label>
+  <label><input type="checkbox" id="l-diff" checked><span class="sw" style="background:#2ee6ff"></span>My changes (cyan added, magenta removed)</label>
+  <label><input type="checkbox" id="l-prob"><span class="sw" style="background:#ff9a2e"></span>Check: reset zone near the centreline</label>
+  <label style="margin-left:23px" class="help">closer than <input id="a-w-chk" type="number" min="100" max="3000" step="50" value="1100"> units</label>
+  <label><input type="checkbox" id="l-grid" checked>Cell grid (zoomed in)</label>
+  <label><input type="checkbox" id="l-path" checked>Waypoints / centreline</label>
+  <label><input type="checkbox" id="l-poles" checked><span class="sw" style="background:#ffe14a"></span>Electric poles preview (red = on a road cell)</label>
+
+  <h2>Waypoint</h2>
+  <div id="wp">Select a waypoint with the Waypoints tool.</div>
+
+  <h2>Follow the centreline</h2>
+  <div class="help">The road is ±1350 wide, the outer lanes reach ±880. Fix the waypoints first, then:</div>
+  <div class="row"><button id="a-add">Add cells whose centre is within</button><input id="a-add-v" type="number" min="100" max="3000" step="50" value="1100"></div>
+  <div class="help">units of the centreline (one-way: only adds road cells).</div>
+
+  <h2>File</h2>
+  <div class="row"><button class="primary" id="f-save">Download mask + path</button></div>
+  <div class="row"><button id="f-mask">mask PNG</button><button id="f-path">path JSON</button></div>
+  <div class="row"><button id="f-ref">Reference PNG</button><button id="f-open">Open file…</button></div>
+  <div class="row"><button id="f-undo">Undo</button><button id="f-redo">Redo</button><button id="f-reset">Reset all</button></div>
+  <input type="file" id="file" accept=".png,.json,image/png,application/json" style="display:none">
+  <div class="help" style="margin-top:6px">Then run <kbd>python tools/pyongyang/trackedit.py apply</kbd>. Edits are also kept in this browser automatically.</div>
+
+  <h2>Keys</h2>
+  <div class="help">
+    <b>Left drag</b> paint / drag a waypoint · <b>Right / middle drag</b>, or <kbd>Space</kbd>+drag: pan · <b>Wheel</b> zoom<br>
+    <kbd>B</kbd> brush <kbd>L</kbd> line (drag; thin exact line with length/angle; <kbd>Shift</kbd> snaps to 0/45/90°, <kbd>Esc</kbd> cancels) <kbd>R</kbd> rectangle <kbd>V</kbd> waypoints · <kbd>X</kbd> paint/erase (or hold <kbd>Alt</kbd>) · <kbd>[</kbd> <kbd>]</kbd> size<br>
+    Waypoints: <b>double-click</b> a line to add a point, <kbd>Del</kbd> removes the selected one.<br>
+    <kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd> undo / redo
+  </div>
+</aside>
+<main id="stage"><canvas id="c"></canvas><div id="toast"></div></main>
+<div id="status"></div>
+</div>
+
+<script>
+"use strict";
+const D = /*__TRACK_DATA__*/null;
+if (!D) document.body.innerHTML = "<p style='padding:20px'>No track data: run <code>python tools/pyongyang/trackedit.py export</code> first.</p>";
+else main();
+
+function main() {
+const SP = D.split, N = SP * SP;
+const BX = D.bmin[0], BZ = D.bmin[1];
+const DX = (D.bmax[0] - BX) / SP, DZ = (D.bmax[1] - BZ) / SP;
+const $ = (id) => document.getElementById(id);
+
+// ---------- state ----------------------------------------------------------------------------------------------
+const orig = new Uint8Array(N);
+{ let i = 0, v = 0; for (const n of D.rle) { if (v) orig.fill(1, i, i + n); i += n; v ^= 1; } }
+const mask = orig.slice();
+let roadCount = 0, changedCount = 0;                 // kept up to date by setRaw(), so the status line costs nothing
+const dirtyCells = [];                              // cells whose overlay pixel has to be redrawn
+function recount() { roadCount = changedCount = 0; for (let i = 0; i < N; i++) { roadCount += mask[i]; changedCount += mask[i] !== orig[i]; } }
+recount();
+const origPath = D.path.map((p) => ({ ...p }));
+let path = origPath.map((p) => ({ ...p }));
+const landmarkIdx = new Set(Object.keys(D.landmarks).map(Number));    // waypoint numbers of info.txt: may not be deleted
+let sel = -1, tool = "brush", erase = false, brush = 1, spaceDown = false;
+const undo = [], redo = [];
+const view = { cx: (D.bmin[0] + D.bmax[0]) / 2, cz: (D.bmin[1] + D.bmax[1]) / 2, s: 0.004 };
+// distance from each cell's centre to the centreline (units), recomputed when the waypoints have changed
+let dist = null, distFor = null;
+function distances() {
+  const key = path.map((p) => p.x + "," + p.z).join(";");
+  if (dist && distFor === key) return dist;
+  dist = new Float32Array(N).fill(1e9); distFor = key;
+  const R = 4000;                                           // only cells this close to the path matter
+  for (let i = 0; i < path.length; i++) {
+    const a = path[i], b = path[(i + 1) % path.length], ex = b.x - a.x, ez = b.z - a.z, l2 = ex * ex + ez * ez || 1;
+    const c0 = Math.max(0, Math.floor((Math.min(a.x, b.x) - R - BX) / DX)), c1 = Math.min(SP - 1, Math.floor((Math.max(a.x, b.x) + R - BX) / DX));
+    const r0 = Math.max(0, Math.floor((Math.min(a.z, b.z) - R - BZ) / DZ)), r1 = Math.min(SP - 1, Math.floor((Math.max(a.z, b.z) + R - BZ) / DZ));
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) {
+      const x = BX + (c + 0.5) * DX, z = BZ + (r + 0.5) * DZ, t = Math.max(0, Math.min(1, ((x - a.x) * ex + (z - a.z) * ez) / l2));
+      const d = Math.hypot(x - (a.x + ex * t), z - (a.z + ez * t)), k = r * SP + c;
+      if (d < dist[k]) dist[k] = d;
+    }
+  }
+  return dist;
+}
+
+// ---------- the drawn map as paths ----------------------------------------------------------------------------
+function triPath(flat) {
+  const p = new Path2D();
+  for (let i = 0; i < flat.length; i += 6) {
+    const a = flat[i], b = flat[i + 1], c = flat[i + 2], d = flat[i + 3], e = flat[i + 4], f = flat[i + 5];
+    const area = (c - a) * (f - b) - (e - a) * (d - b);
+    p.moveTo(a, b);
+    if (area >= 0) { p.lineTo(c, d); p.lineTo(e, f); } else { p.lineTo(e, f); p.lineTo(c, d); }   // one winding: a single fill is a union
+    p.closePath();
+  }
+  return p;
+}
+const LAYERS = [["sea", "#1d4468"], ["other", "#5d5040"], ["grass", "#2d5a32"], ["road", "#8e9098"], ["bound", "#58475f"]];
+const paths = {};
+for (const [k] of LAYERS) paths[k] = triPath(D.mesh[k]);
+
+// ---------- the pictures on the grass / road triangles ---------------------------------------------------------
+// Each triangle: [texture, x1, z1, x2, z2, x3, z3, u1, v1, u2, v2, u3, v3]. A triangle is filled with its picture as a repeating pattern whose
+// matrix maps picture pixels to world units (the road picture also holds grass verges and curbs, so the drivable part is only its middle).
+const texImgs = [], tmat = [];
+let texReady = false;
+Promise.all(D.tex.map((t) => { const im = new Image(); im.src = "data:" + t.mime + ";base64," + t.b64; return im.decode().then(() => im); })).then((ims) => {
+  ims.forEach((im, i) => { texImgs[i] = { im, pat: document.createElement("canvas").getContext("2d").createPattern(im, "repeat") }; });
+  D.ttris.forEach((t, k) => {
+    const { im } = texImgs[t[0]], W = im.naturalWidth, H = im.naturalHeight;
+    const p1x = t[7] * W, p1y = t[8] * H, dp1x = t[9] * W - p1x, dp1y = t[10] * H - p1y, dp2x = t[11] * W - p1x, dp2y = t[12] * H - p1y;
+    const dw1x = t[3] - t[1], dw1z = t[4] - t[2], dw2x = t[5] - t[1], dw2z = t[6] - t[2], det = dp1x * dp2y - dp2x * dp1y;
+    if (Math.abs(det) < 1e-9) { tmat[k] = null; return; }
+    const a = (dw1x * dp2y - dw2x * dp1y) / det, c = (-dw1x * dp2x + dw2x * dp1x) / det;
+    const b = (dw1z * dp2y - dw2z * dp1y) / det, d = (-dw1z * dp2x + dw2z * dp1x) / det;
+    tmat[k] = new DOMMatrix([a, b, c, d, t[1] - a * p1x - c * p1y, t[2] - b * p1x - d * p1y]);
+  });
+  texReady = true; dirty = true;
+});
+/** Fills the textured triangles that touch the box (world units) into g, whose transform is already world; seam = line width that hides cracks. */
+function drawTextured(g, x0, z0, x1, z1, seam) {
+  g.lineJoin = "round"; g.lineWidth = seam;
+  D.ttris.forEach((t, k) => {
+    const m = tmat[k]; if (!m) return;
+    if (Math.max(t[1], t[3], t[5]) < x0 || Math.min(t[1], t[3], t[5]) > x1 || Math.max(t[2], t[4], t[6]) < z0 || Math.min(t[2], t[4], t[6]) > z1) return;
+    const pat = texImgs[t[0]].pat; pat.setTransform(m);
+    g.fillStyle = g.strokeStyle = pat;
+    g.beginPath(); g.moveTo(t[1], t[2]); g.lineTo(t[3], t[4]); g.lineTo(t[5], t[6]); g.closePath(); g.fill(); g.stroke();
+  });
+}
+
+// ---------- cell helpers ---------------------------------------------------------------------------------------
+const cellOf = (x, z) => [Math.floor((x - BX) / DX), Math.floor((z - BZ) / DZ)];
+const inMap = (c, r) => c >= 0 && r >= 0 && c < SP && r < SP;
+
+// ---------- mask overlay bitmap (heightmap orientation: row 0 = south) --------------------------------------
+const ov = document.createElement("canvas"); ov.width = ov.height = SP;
+const octx = ov.getContext("2d");
+const oimg = octx.createImageData(SP, SP);
+const NONE = [0, 0, 0, 0];
+function readFlags() {
+  return { diff: $("l-diff").checked, mask: $("l-mask").checked, tint: $("l-out").checked, dd: $("l-prob").checked ? distances() : null, limit: +$("a-w-chk").value };
+}
+function putPixel(i, f) {
+  const px = oimg.data, m = mask[i];
+  let c;
+  if (f.diff && m !== orig[i]) c = m ? [46, 230, 255, 215] : [255, 60, 230, 215];
+  else if (f.dd && !m && f.dd[i] <= f.limit) c = [255, 154, 46, 200];
+  else if (m) c = f.mask ? [39, 209, 122, 120] : NONE;
+  else c = f.tint ? [224, 72, 72, 70] : NONE;
+  px[4 * i] = c[0]; px[4 * i + 1] = c[1]; px[4 * i + 2] = c[2]; px[4 * i + 3] = c[3];
+}
+function paintOverlay() {                            // everything (layer toggles, waypoints moved)
+  const f = readFlags();
+  for (let i = 0; i < N; i++) putPixel(i, f);
+  octx.putImageData(oimg, 0, 0);
+  dirtyCells.length = 0;
+}
+function flushCells() {                              // only the cells edited since the last frame
+  if (!dirtyCells.length) return;
+  if (dirtyCells.length > N / 8) return paintOverlay();
+  const f = readFlags();
+  let c0 = SP, c1 = 0, r0 = SP, r1 = 0;
+  for (const i of dirtyCells) { putPixel(i, f); const c = i % SP, r = (i / SP) | 0; if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r; }
+  octx.putImageData(oimg, 0, 0, c0, r0, c1 - c0 + 1, r1 - r0 + 1);
+  dirtyCells.length = 0;
+}
+
+// ---------- poles: what electric-vehicle.js would do on this mask --------------------------------------------
+const POLE = { STEP: 200, MAX: 5200, SLACK: 750, GAP: 150, INSIDE: 500, SPACING: 2400, R: -1560, L: 1420 };
+const isRoadAt = (x, z) => { const [c, r] = cellOf(x, z); return inMap(c, r) && mask[r * SP + c] === 1; };   // ROAD_TYPES has 2, not OUT (14)
+function polesFor(pts) {
+  const P = pts.map((p) => [p.x, p.z]); P.push(P[0]);                    // the game closes the loop with the first point again
+  const L = [0];
+  for (let i = 1; i < P.length; i++) L.push(L[i - 1] + Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]));
+  const total = L[L.length - 1], count = Math.max(1, Math.round(total / POLE.SPACING)), spacing = total / count;
+  const frame = (s) => {
+    s = ((s % total) + total) % total;
+    let lo = 0, hi = L.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (L[m] <= s) lo = m; else hi = m; }
+    const a = P[lo], b = P[lo + 1], seg = L[lo + 1] - L[lo] || 1, t = (s - L[lo]) / seg;
+    return { x: a[0] + (b[0] - a[0]) * t, z: a[1] + (b[1] - a[1]) * t, sx: (b[0] - a[0]) / seg, sz: (b[1] - a[1]) / seg };
+  };
+  const n = Math.round(POLE.MAX / POLE.STEP), out = [];
+  for (let k = 0; k < count; k++) {
+    const fr = frame(k * spacing), road = [];
+    for (let i = -n; i <= n; i++) { const l = i * POLE.STEP; road.push(isRoadAt(fr.x - fr.sz * l, fr.z + fr.sx * l)); }
+    let c = -1;
+    for (let d = 0; d <= n && c < 0; d++) c = road[n - d] ? n - d : road[n + d] ? n + d : -1;
+    let lats;
+    if (c < 0) lats = [POLE.R, POLE.L];
+    else {
+      let a = c, b = c;
+      while (a > 0 && road[a - 1]) a--;
+      while (b < road.length - 1 && road[b + 1]) b++;
+      const onOther = (lat) => { const i = Math.max(0, Math.min(road.length - 1, n + Math.round(lat / POLE.STEP))); return (i < a || i > b) && road[i]; };
+      const place = (nominal, edgeIdx, atEnd) => {
+        if (atEnd) return null;
+        const sign = Math.sign(nominal), edge = (edgeIdx - n) * POLE.STEP, past = sign * (edge - nominal);
+        if (past > POLE.SLACK) return edge + sign * POLE.GAP;
+        if (past < -POLE.INSIDE) return edge + sign * POLE.INSIDE;
+        if (onOther(nominal)) return null;
+        return nominal;
+      };
+      lats = [place(POLE.R, a, a === 0), place(POLE.L, b, b === road.length - 1)];
+    }
+    for (const lat of lats) {
+      if (lat == null) { out.push({ x: fr.x, z: fr.z, none: true }); continue; }
+      const x = fr.x - fr.sz * lat, z = fr.z + fr.sx * lat;
+      out.push({ x, z, onRoad: isRoadAt(x, z) });
+    }
+  }
+  return out;
+}
+let poles = [], polesDirty = true;
+
+
+
+// ---------- drawing ---------------------------------------------------------------------------------------------
+const cv = $("c"), ctx = cv.getContext("2d");
+let W = 0, H = 0, dirty = true, overlayDirty = true, hover = null, dragRect = null, dragLine = null;function resize() {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  W = r.width; H = r.height; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  dirty = true;
+}
+const toScreen = (x, z) => [(x - view.cx) * view.s + W / 2, H / 2 - (z - view.cz) * view.s];
+const toWorld = (px, py) => [(px - W / 2) / view.s + view.cx, (H / 2 - py) / view.s + view.cz];
+function setWorld(g) { const dpr = cv.width / W; g.setTransform(dpr * view.s, 0, 0, -dpr * view.s, dpr * (W / 2 - view.cx * view.s), dpr * (H / 2 + view.cz * view.s)); }
+function setScreen(g) { const dpr = cv.width / W; g.setTransform(dpr, 0, 0, dpr, 0, 0); }
+
+function brushCells(c, r) {
+  const c0 = c - Math.floor((brush - 1) / 2), r0 = r - Math.floor((brush - 1) / 2);
+  return [c0, r0, c0 + brush - 1, r0 + brush - 1];
+}
+function render() {
+  dirty = false;
+  if (polesDirty && $("l-prob").checked) overlayDirty = true;     // the waypoints moved: the centreline check follows
+  if (overlayDirty) { paintOverlay(); overlayDirty = false; } else flushCells();
+  if (polesDirty && $("l-poles").checked) { poles = polesFor(path); polesDirty = false; updateStatus(); }
+  const g = ctx;
+  setScreen(g); g.fillStyle = "#0e1013"; g.fillRect(0, 0, W, H);
+  if ($("l-mesh").checked) {
+    setWorld(g);
+    for (const [k, col] of LAYERS) { g.fillStyle = col; g.globalAlpha = k === "bound" ? 0.55 : 1; g.fill(paths[k]); }
+    g.globalAlpha = 1;
+    if ($("l-tex").checked && texReady) {
+      const [x0, z0] = toWorld(0, H), [x1, z1] = toWorld(W, 0);
+      drawTextured(g, x0, z0, x1, z1, 1 / view.s);
+    }
+  }
+  // map bounds
+  setWorld(g); g.lineWidth = 1 / view.s; g.strokeStyle = "#3a414d"; g.strokeRect(BX, BZ, D.bmax[0] - BX, D.bmax[1] - BZ);
+  // mask
+  g.imageSmoothingEnabled = false;
+  g.globalAlpha = $("ov-a").value / 100;
+  g.drawImage(ov, BX, BZ, D.bmax[0] - BX, D.bmax[1] - BZ);
+  g.globalAlpha = 1;
+  // grid
+  if ($("l-grid").checked && DX * view.s >= 6) {
+    const [x0, z0] = toWorld(0, H), [x1, z1] = toWorld(W, 0);
+    const c0 = Math.max(0, Math.floor((x0 - BX) / DX)), c1 = Math.min(SP, Math.ceil((x1 - BX) / DX));
+    const r0 = Math.max(0, Math.floor((z0 - BZ) / DZ)), r1 = Math.min(SP, Math.ceil((z1 - BZ) / DZ));
+    g.beginPath();
+    for (let c = c0; c <= c1; c++) { g.moveTo(BX + c * DX, BZ + r0 * DZ); g.lineTo(BX + c * DX, BZ + r1 * DZ); }
+    for (let r = r0; r <= r1; r++) { g.moveTo(BX + c0 * DX, BZ + r * DZ); g.lineTo(BX + c1 * DX, BZ + r * DZ); }
+    g.strokeStyle = "rgba(255,255,255,.16)"; g.lineWidth = 1 / view.s; g.stroke();
+  }
+  if (dragLine && drag?.k === "line" && drag.set) {
+    const p = new Path2D();
+    for (const i of drag.set) p.rect(BX + (i % SP) * DX, BZ + ((i / SP) | 0) * DZ, DX, DZ);
+    g.fillStyle = drag.v ? "rgba(90,255,160,.55)" : "rgba(255,90,122,.55)"; g.fill(p);
+  }
+  setScreen(g);
+  // waypoints
+  if ($("l-path").checked) {
+    g.lineJoin = "round";
+    g.beginPath();
+    path.forEach((p, i) => { const [x, y] = toScreen(p.x, p.z); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+    g.closePath();
+    g.strokeStyle = "#000a"; g.lineWidth = 4; g.stroke();
+    g.strokeStyle = "#ffd23f"; g.lineWidth = 2; g.stroke();
+    g.font = "11px system-ui"; g.textBaseline = "middle";
+    path.forEach((p, i) => {
+      const [x, y] = toScreen(p.x, p.z);
+      if (x < -20 || y < -20 || x > W + 20 || y > H + 20) return;
+      const lm = p.o >= 0 && D.landmarks[p.o];
+      g.beginPath(); g.arc(x, y, i === sel ? 7 : lm ? 6 : 4.5, 0, 7);
+      g.fillStyle = i === sel ? "#fff" : lm ? "#ff6bd6" : "#ffd23f"; g.fill();
+      g.lineWidth = 1.5; g.strokeStyle = "#000"; g.stroke();
+      if (view.s > 0.0016 || lm || i === sel) {
+        g.fillStyle = "#fff"; g.strokeStyle = "#000"; g.lineWidth = 3;
+        const t = i + (lm ? "  " + D.landmarks[p.o] : "");
+        g.strokeText(t, x + 9, y - 9); g.fillText(t, x + 9, y - 9);
+      }
+    });
+  }
+  // poles
+  if ($("l-poles").checked) {
+    for (const p of poles) {
+      const [x, y] = toScreen(p.x, p.z);
+      if (x < -10 || y < -10 || x > W + 10 || y > H + 10) continue;
+      g.beginPath();
+      if (p.none) { g.moveTo(x - 3, y - 3); g.lineTo(x + 3, y + 3); g.moveTo(x + 3, y - 3); g.lineTo(x - 3, y + 3); g.strokeStyle = "#aab"; g.lineWidth = 1; g.stroke(); continue; }
+      g.arc(x, y, p.onRoad ? 4 : 3, 0, 7);
+      g.fillStyle = p.onRoad ? "#ff3b3b" : "#ffe14a"; g.fill();
+      g.lineWidth = 1; g.strokeStyle = "#000"; g.stroke();
+    }
+  }
+  // the exact (not grid-aligned) line: thin, with the length and angle, to check whether what you trace is straight
+  const lines = dragLine ? [dragLine] : [];       // only while the mouse button is down
+  if (lines.length) {
+    g.font = "11px system-ui"; g.textBaseline = "middle";
+    for (const l of lines) {
+      const [ax, ay] = toScreen(l[0], l[1]), [bx, by] = toScreen(l[2], l[3]);
+      g.beginPath(); g.moveTo(ax, ay); g.lineTo(bx, by);
+      g.strokeStyle = "rgba(0,0,0,.65)"; g.lineWidth = 3; g.stroke();
+      g.strokeStyle = "#fff"; g.lineWidth = 1; g.stroke();
+      for (const [x, y] of [[ax, ay], [bx, by]]) { g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fillStyle = "#fff"; g.fill(); g.lineWidth = 1; g.strokeStyle = "#000"; g.stroke(); }
+      const len = Math.hypot(l[2] - l[0], l[3] - l[1]);
+      if (len > 0) {
+        const t = Math.round(len) + " u  " + (Math.atan2(l[3] - l[1], l[2] - l[0]) * 180 / Math.PI).toFixed(1) + "°";
+        g.fillStyle = "#fff"; g.strokeStyle = "#000"; g.lineWidth = 3; g.strokeText(t, bx + 8, by - 10); g.fillText(t, bx + 8, by - 10);
+      }
+    }
+  }
+  // brush / rect preview
+  if (tool !== "wp" && hover) {
+    let box = null;
+    if (dragRect) box = [Math.min(dragRect[0], dragRect[2]), Math.min(dragRect[1], dragRect[3]), Math.max(dragRect[0], dragRect[2]), Math.max(dragRect[1], dragRect[3])];
+    else if (tool === "brush" || tool === "line") box = brushCells(hover[0], hover[1]);
+    else box = [hover[0], hover[1], hover[0], hover[1]];
+    const [a, b] = toScreen(BX + box[0] * DX, BZ + box[1] * DZ), [c, d] = toScreen(BX + (box[2] + 1) * DX, BZ + (box[3] + 1) * DZ);
+    g.strokeStyle = (erase !== altDown) ? "#ff5a7a" : "#5affa0"; g.lineWidth = 2; g.strokeRect(a, d, c - a, b - d);
+  }
+}
+function frame() {
+  if (dirty) {
+    try { render(); }
+    catch (err) { dirty = false; console.error(err); const e = $("toast"); e.textContent = "Drawing error: " + (err && err.message || err) + " (press F12 for details)"; e.classList.add("show"); }
+  }
+  requestAnimationFrame(frame);
+}
+const redraw = () => { dirty = true; };
+const redrawOverlay = () => { overlayDirty = true; dirty = true; };
+
+// ---------- editing ---------------------------------------------------------------------------------------------
+let altDown = false;
+function toast(t) { const e = $("toast"); e.textContent = t; e.classList.add("show"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("show"), 2600); }
+function clonePath() { return path.map((p) => ({ ...p })); }
+function pushUndo(a) { undo.push(a); if (undo.length > 300) undo.shift(); redo.length = 0; save(); updateStatus(); }
+function setRaw(i, v) {
+  const o = mask[i]; if (o === v) return;
+  mask[i] = v; roadCount += v - o; changedCount += (v !== orig[i]) - (o !== orig[i]); dirtyCells.push(i); dirty = true;
+}
+function setCell(i, v, rec) { const o = mask[i]; if (o === v) return; if (!rec.has(i)) rec.set(i, o); setRaw(i, v); }
+/** Indices of every cell the exact line w = [x0, z0, x1, z1] (world units) passes through, each widened by the current brush
+ *  (clipped to the map). Grid walk (Amanatides-Woo) in cell units, so no intersected cell is skipped. */
+function lineCells(w) {
+  const u0 = (w[0] - BX) / DX, v0 = (w[1] - BZ) / DZ, du = (w[2] - BX) / DX - u0, dv = (w[3] - BZ) / DZ - v0;
+  let cx = Math.floor(u0), cy = Math.floor(v0);
+  const ex = Math.floor(u0 + du), ey = Math.floor(v0 + dv), sx = du > 0 ? 1 : -1, sy = dv > 0 ? 1 : -1;
+  let tx = du > 0 ? (cx + 1 - u0) / du : du < 0 ? (cx - u0) / du : Infinity, ty = dv > 0 ? (cy + 1 - v0) / dv : dv < 0 ? (cy - v0) / dv : Infinity;
+  const dtx = du ? 1 / Math.abs(du) : Infinity, dty = dv ? 1 / Math.abs(dv) : Infinity, out = new Set();
+  for (let n = Math.abs(ex - cx) + Math.abs(ey - cy) + 1; n > 0; n--) {
+    const b = brushCells(cx, cy);
+    for (let r = Math.max(0, b[1]); r <= Math.min(SP - 1, b[3]); r++) for (let c = Math.max(0, b[0]); c <= Math.min(SP - 1, b[2]); c++) out.add(r * SP + c);
+    if (tx < ty) { cx += sx; tx += dtx; } else { cy += sy; ty += dty; }
+  }
+  return out;
+}
+function paintBox(c0, r0, c1, r1, v, rec) {
+  for (let r = Math.max(0, r0); r <= Math.min(SP - 1, r1); r++) for (let c = Math.max(0, c0); c <= Math.min(SP - 1, c1); c++) setCell(r * SP + c, v, rec);
+  polesDirty = true; dirty = true;
+}
+function commitCells(rec) {
+  if (!rec.size) return;
+  const list = [];
+  for (const [i, old] of rec) list.push([i, old, mask[i]]);
+  pushUndo({ k: "cells", list });
+}
+function applyAction(a, back) {
+  if (a.k === "cells") for (const [i, o, n] of a.list) setRaw(i, back ? o : n);
+  else path = (back ? a.before : a.after).map((p) => ({ ...p }));
+  sel = Math.min(sel, path.length - 1);
+  polesDirty = true; redrawOverlay(); save(); updateStatus(); showWp();
+}
+function doUndo() { const a = undo.pop(); if (a) { redo.push(a); applyAction(a, true); } }
+function doRedo() { const a = redo.pop(); if (a) { undo.push(a); applyAction(a, false); } }
+
+function bulk(fn, label) {
+  const rec = new Map(); fn(rec); commitCells(rec);
+  polesDirty = true; redrawOverlay(); toast(rec.size ? label + ": " + rec.size + " cells" : "nothing to change");
+}
+
+// ---------- waypoints ---------------------------------------------------------------------------------------------
+const hitPoint = (px, py) => { let b = -1, bd = 11 * 11; path.forEach((p, i) => { const [x, y] = toScreen(p.x, p.z), d = (x - px) ** 2 + (y - py) ** 2; if (d < bd) { bd = d; b = i; } }); return b; };
+function hitSegment(px, py) {
+  let best = null, bd = 10 * 10;
+  for (let i = 0; i < path.length; i++) {
+    const a = path[i], b = path[(i + 1) % path.length];
+    const [ax, ay] = toScreen(a.x, a.z), [bx, by] = toScreen(b.x, b.z), ex = bx - ax, ey = by - ay, l2 = ex * ex + ey * ey || 1;
+    const t = Math.max(0, Math.min(1, ((px - ax) * ex + (py - ay) * ey) / l2)), d = (ax + ex * t - px) ** 2 + (ay + ey * t - py) ** 2;
+    if (d < bd) { bd = d; best = { i, t }; }
+  }
+  return best;
+}
+// curve info the game's policewoman reads (tools/guides.py): shown after the car passes the waypoint; 4 = the notice stays up
+const NOTICE = { 1: "Turn right", 2: "Turn left", 5: "Go straight", 4: "(notice stays up)" };
+function showWp() {
+  const e = $("wp");
+  if (sel < 0 || !path[sel]) { e.innerHTML = "Select a waypoint with the Waypoints tool.<br>" + path.length + " waypoints."; return; }
+  const p = path[sel], lm = p.o >= 0 && D.landmarks[p.o];
+  e.innerHTML = "<b>#" + sel + "</b>" + (p.o >= 0 && p.o !== sel ? " (was #" + p.o + ")" : p.o < 0 ? " (new)" : "") +
+    (lm ? "<br>Landmark: <b>" + lm + "</b> (cannot be deleted)" : "") +
+    "<br>x " + Math.round(p.x) + "  z " + Math.round(p.z) +
+    (p.c === 4 ? "<br>policewoman: her notice stays up here" : NOTICE[p.c] ? "<br>policewoman: <b>" + NOTICE[p.c] + "</b> once the car has passed this waypoint (cannot be deleted)" : "");
+}
+
+// ---------- pointer ---------------------------------------------------------------------------------------------
+let drag = null;
+cv.addEventListener("contextmenu", (e) => e.preventDefault());
+cv.addEventListener("pointerdown", (e) => {
+  cv.setPointerCapture(e.pointerId);
+  const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+  if (e.button === 1 || e.button === 2 || spaceDown) { drag = { k: "pan", px, py, cx: view.cx, cz: view.cz }; cv.style.cursor = "grabbing"; return; }
+  if (e.button !== 0) return;
+  const [wx, wz] = toWorld(px, py), [c, rr] = cellOf(wx, wz);
+  if (tool === "wp") {
+    const h = hitPoint(px, py);
+    sel = h; showWp(); redraw();
+    if (h >= 0) drag = { k: "wp", before: clonePath(), moved: false };
+  } else if (tool === "brush") {
+    const rec = new Map(), v = (erase !== altDown) ? 0 : 1;
+    drag = { k: "paint", rec, v, last: [c, rr] };
+    const b = brushCells(c, rr); paintBox(b[0], b[1], b[2], b[3], v, rec);
+  } else if (tool === "line") {
+    dragLine = [wx, wz, wx, wz];
+    drag = { k: "line", v: (erase !== altDown) ? 0 : 1, set: lineCells(dragLine) }; redraw();
+  } else {
+    drag = { k: "rect", v: (erase !== altDown) ? 0 : 1 };
+    dragRect = [c, rr, c, rr]; redraw();
+  }
+});
+cv.addEventListener("pointermove", (e) => {
+  const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+  const [wx, wz] = toWorld(px, py), [c, rr] = cellOf(wx, wz);
+  hover = [c, rr]; hover.x = wx; hover.z = wz;
+  if (drag?.k === "pan") { view.cx = drag.cx - (px - drag.px) / view.s; view.cz = drag.cz + (py - drag.py) / view.s; }
+  else if (drag?.k === "paint") {
+    const [lc, lr] = drag.last, steps = Math.max(Math.abs(c - lc), Math.abs(rr - lr), 1);
+    for (let s = 1; s <= steps; s++) { const b = brushCells(Math.round(lc + (c - lc) * s / steps), Math.round(lr + (rr - lr) * s / steps)); paintBox(b[0], b[1], b[2], b[3], drag.v, drag.rec); }
+    drag.last = [c, rr];
+  } else if (drag?.k === "line") {
+    let ex = wx, ez = wz;
+    if (e.shiftKey) {                                   // snap to 0 / 45 / 90 degrees as drawn on the map
+      const ax = dragLine[0], az = dragLine[1], ang = Math.round(Math.atan2(wz - az, wx - ax) / (Math.PI / 4)) * (Math.PI / 4), len = Math.hypot(wx - ax, wz - az);
+      ex = ax + Math.cos(ang) * len; ez = az + Math.sin(ang) * len;
+    }
+    dragLine[2] = ex; dragLine[3] = ez; drag.set = lineCells(dragLine);
+  } else if (drag?.k === "rect") dragRect[2] = c, dragRect[3] = rr;
+  else if (drag?.k === "wp") { const p = path[sel]; p.x = wx; p.z = wz; drag.moved = true; polesDirty = true; showWp(); }
+  updateStatus(); redraw();
+});
+cv.addEventListener("pointerup", () => {
+  if (drag?.k === "paint") commitCells(drag.rec);
+  else if (drag?.k === "rect" && dragRect) {
+    const [a, b, c, d] = dragRect, rec = new Map();
+    paintBox(Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d), drag.v, rec); commitCells(rec);
+  } else if (drag?.k === "line" && drag.set) {
+    const rec = new Map(); for (const i of drag.set) setCell(i, drag.v, rec);
+    polesDirty = true; commitCells(rec);
+  } else if (drag?.k === "wp" && drag.moved) pushUndo({ k: "path", before: drag.before, after: clonePath() });
+  drag = null; dragRect = null; dragLine = null; cv.style.cursor = tool === "wp" ? "default" : "crosshair"; redraw();
+});
+cv.addEventListener("pointerleave", () => { hover = null; redraw(); });
+cv.addEventListener("dblclick", (e) => {
+  if (tool !== "wp") return;
+  const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
+  if (hitPoint(px, py) >= 0) return;
+  const h = hitSegment(px, py); if (!h) return;
+  const before = clonePath(), a = path[h.i], b = path[(h.i + 1) % path.length];
+  const [wx, wz] = toWorld(px, py);
+  const np = { c: 0, x: wx, y: null, z: wz, o: -1 };
+  path.splice(h.i + 1, 0, np); sel = h.i + 1;
+  pushUndo({ k: "path", before, after: clonePath() }); polesDirty = true; showWp(); redraw();
+});
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = cv.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, [wx, wz] = toWorld(px, py);
+  view.s = Math.min(0.3, Math.max(0.0004, view.s * Math.exp(-e.deltaY * 0.0015)));
+  view.cx = wx - (px - W / 2) / view.s; view.cz = wz + (py - H / 2) / view.s;
+  updateStatus(); redraw();
+}, { passive: false });
+
+// ---------- UI --------------------------------------------------------------------------------------------------
+function setTool(t) {
+  tool = t;
+  for (const k of ["brush", "line", "rect", "wp"]) $("t-" + k).classList.toggle("on", k === t);
+  cv.style.cursor = t === "wp" ? "default" : "crosshair"; redraw();
+}
+function setErase(v) { erase = v; $("m-road").classList.toggle("on", !v); $("m-out").classList.toggle("on", v); redraw(); }
+$("t-brush").onclick = () => setTool("brush"); $("t-line").onclick = () => setTool("line"); $("t-rect").onclick = () => setTool("rect"); $("t-wp").onclick = () => setTool("wp");
+$("m-road").onclick = () => setErase(false); $("m-out").onclick = () => setErase(true);
+$("size").oninput = () => { brush = +$("size").value; $("sizev").textContent = brush; redraw(); };
+for (const id of ["l-mesh", "l-tex", "l-mask", "l-out", "l-diff", "l-grid", "l-path", "l-poles"]) $(id).onchange = () => { polesDirty = true; redrawOverlay(); };
+$("ov-a").oninput = redraw;
+$("l-prob").onchange = redrawOverlay; $("a-w-chk").onchange = redrawOverlay;
+$("a-add").onclick = () => { const t = +$("a-add-v").value, d = distances(); bulk((rec) => { for (let i = 0; i < N; i++) if (!mask[i] && d[i] <= t) setCell(i, 1, rec); }, "added"); };
+$("f-undo").onclick = doUndo; $("f-redo").onclick = doRedo;
+$("f-reset").onclick = () => {
+  if (!confirm("Throw away all edits and go back to the map as it is in 1.dat?")) return;
+  const rec = new Map(); for (let i = 0; i < N; i++) setCell(i, orig[i], rec); commitCells(rec);
+  const before = clonePath(); path = origPath.map((p) => ({ ...p })); pushUndo({ k: "path", before, after: clonePath() });
+  sel = -1; polesDirty = true; redrawOverlay(); showWp();
+};
+
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" && e.target.type === "number") return;
+  const k = e.key.toLowerCase();
+  if (e.key === " ") { spaceDown = true; e.preventDefault(); }
+  if (e.key === "Escape" && drag && (drag.k === "line" || drag.k === "rect")) { drag = null; dragRect = null; dragLine = null; redraw(); }
+  if (e.key === "Alt") { altDown = true; e.preventDefault(); redraw(); }
+  if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); }
+  else if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); doRedo(); }
+  else if (!e.ctrlKey && !e.metaKey) {
+    if (k === "b") setTool("brush"); else if (k === "l") setTool("line"); else if (k === "r") setTool("rect"); else if (k === "v") setTool("wp");
+    else if (k === "x") setErase(!erase);
+    else if (e.key === "[") { $("size").value = Math.max(1, brush - 1); $("size").oninput(); }
+    else if (e.key === "]") { $("size").value = Math.min(40, brush + 1); $("size").oninput(); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && tool === "wp" && sel >= 0) {
+      const p = path[sel];
+      if (p.o >= 0 && landmarkIdx.has(p.o)) toast("Waypoint " + p.o + " carries the landmark \"" + D.landmarks[p.o] + "\": move it instead");
+      else if (NOTICE[p.c] && p.c !== 4) toast("This waypoint makes the policewoman say \"" + NOTICE[p.c] + "\": move it instead");
+      else if (path.length <= 4) toast("A track needs at least 4 waypoints");
+      else { const before = clonePath(); path.splice(sel, 1); sel = -1; pushUndo({ k: "path", before, after: clonePath() }); polesDirty = true; showWp(); redraw(); }
+    }
+  }
+});
+window.addEventListener("keyup", (e) => { if (e.key === " ") spaceDown = false; if (e.key === "Alt") { altDown = false; redraw(); } });
+window.addEventListener("blur", () => { spaceDown = altDown = false; });
+window.addEventListener("resize", resize);
+
+// ---------- status ----------------------------------------------------------------------------------------------
+function updateStatus() {
+  const changed = changedCount, roads = roadCount;
+  const pathChanged = JSON.stringify(path.map((p) => [p.x, p.z, p.o])) !== JSON.stringify(origPath.map((p) => [p.x, p.z, p.o]));
+  let s = "";
+  if (hover && inMap(hover[0], hover[1])) { const i = hover[1] * SP + hover[0]; s += "cell " + hover[0] + "," + hover[1] + " " + (mask[i] ? "ROAD" : "reset zone") + (mask[i] !== orig[i] ? " (changed)" : "") + "   x " + Math.round(hover.x) + " z " + Math.round(hover.z) + "   |   "; }
+  s += roads + " road cells, " + changed + " changed" + (pathChanged ? ", path edited" : "");
+  if (poles.length) s += "   |   poles on road cells: " + poles.filter((p) => p.onRoad).length + " of " + poles.filter((p) => !p.none).length + " (" + poles.filter((p) => p.none).length + " left out)";
+  s += "   |   zoom " + (view.s * DX).toFixed(1) + " px/cell";
+  $("status").textContent = s;
+}
+
+// ---------- autosave --------------------------------------------------------------------------------------------
+function hashStr(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
+const KEY = "pyTrackEdit:" + hashStr(D.rle.join(",") + JSON.stringify(D.path));
+function rleOf(a) { const out = []; let v = 0, n = 0; for (let i = 0; i < a.length; i++) { if (a[i] === v) n++; else { out.push(n); v = a[i]; n = 1; } } out.push(n); return out; }
+let saveT = 0;
+function saveNow() { clearTimeout(saveT); try { localStorage.setItem(KEY, JSON.stringify({ rle: rleOf(mask), path })); } catch (e) { } }
+function save() { clearTimeout(saveT); saveT = setTimeout(saveNow, 400); }
+window.addEventListener("pagehide", saveNow);                       // refresh / close: don't wait for the timer
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
+try {
+  const s = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (s) {
+    let i = 0, v = 0; mask.fill(0);
+    for (const n of s.rle) { if (v) mask.fill(1, i, i + n); i += n; v ^= 1; }
+    path = s.path; recount(); toast("Restored your earlier edits from this browser");
+  }
+} catch (e) { }
+
+// ---------- files -----------------------------------------------------------------------------------------------
+function download(name, blob) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+function maskCanvas() {                      // north up, 1 pixel per cell, white = road
+  const c = document.createElement("canvas"); c.width = c.height = SP;
+  const g = c.getContext("2d"), img = g.createImageData(SP, SP);
+  for (let r = 0; r < SP; r++) for (let q = 0; q < SP; q++) {
+    const v = mask[(SP - 1 - r) * SP + q] ? 255 : 0, o = 4 * (r * SP + q);
+    img.data[o] = img.data[o + 1] = img.data[o + 2] = v; img.data[o + 3] = 255;
+  }
+  g.putImageData(img, 0, 0); return c;
+}
+const saveMask = () => maskCanvas().toBlob((b) => download("pyongyang-mask.png", b), "image/png");
+const savePath = () => download("pyongyang-path.json", new Blob([JSON.stringify({ version: 1, points: path.map((p) => ({ c: p.c, x: p.x, y: p.y, z: p.z, o: p.o })) }, null, 1)], { type: "application/json" }));
+$("f-mask").onclick = saveMask; $("f-path").onclick = savePath;
+$("f-save").onclick = () => { saveMask(); setTimeout(savePath, 300); toast("Now run: python tools/pyongyang/trackedit.py apply"); };
+$("f-ref").onclick = () => {                 // the drawn map at 4 px per cell with a cell grid, same framing as the mask (for painting in an image editor)
+  const K = Math.max(1, Math.min(4, Math.floor(4800 / SP))), S = SP * K, c = document.createElement("canvas"); c.width = c.height = S;
+  const g = c.getContext("2d"); g.fillStyle = "#0e1013"; g.fillRect(0, 0, S, S);
+  g.setTransform(K / DX, 0, 0, -K / DZ, -BX * K / DX, S + BZ * K / DZ);
+  for (const [k, col] of LAYERS) { g.fillStyle = col; g.fill(paths[k]); }
+  if (texReady) drawTextured(g, -1e9, -1e9, 1e9, 1e9, 0.8 * DX / K);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.lineWidth = 1;
+  for (let i = 0; i <= SP; i += K >= 3 ? 1 : 10) { g.strokeStyle = i % 10 ? "rgba(255,255,255,.07)" : "rgba(255,255,255,.28)"; g.beginPath(); g.moveTo(i * K + .5, 0); g.lineTo(i * K + .5, S); g.moveTo(0, i * K + .5); g.lineTo(S, i * K + .5); g.stroke(); }
+  c.toBlob((b) => download("pyongyang-reference-" + S + ".png", b), "image/png");
+};
+$("f-open").onclick = () => $("file").click();
+$("file").onchange = async () => {
+  const f = $("file").files[0]; $("file").value = ""; if (!f) return;
+  try {
+    if (/\.json$/i.test(f.name)) {
+      const j = JSON.parse(await f.text()), before = clonePath();
+      path = j.points.map((p) => ({ c: p.c | 0, x: +p.x, y: p.y == null ? null : +p.y, z: +p.z, o: p.o == null ? -1 : p.o | 0 }));
+      sel = -1; pushUndo({ k: "path", before, after: clonePath() }); polesDirty = true; showWp(); redraw(); toast("Loaded " + path.length + " waypoints");
+    } else {
+      const img = new Image(); img.src = URL.createObjectURL(f); await img.decode();
+      if (img.width !== img.height || img.width % SP) throw new Error("the image has to be " + SP + " x " + SP + " (or a whole multiple), this one is " + img.width + " x " + img.height);
+      const k = img.width / SP, c = document.createElement("canvas"); c.width = c.height = img.width;
+      const g = c.getContext("2d", { willReadFrequently: true }); g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0);
+      const px = g.getImageData(0, 0, c.width, c.height).data, rec = new Map();
+      for (let r = 0; r < SP; r++) for (let q = 0; q < SP; q++) {
+        let on = 0;
+        for (let y = 0; y < k; y++) for (let x = 0; x < k; x++) { const o = 4 * (((SP - 1 - r) * k + y) * c.width + q * k + x); on += (px[o] + px[o + 1] + px[o + 2]) / 3 >= 128; }
+        setCell(r * SP + q, on * 2 >= k * k ? 1 : 0, rec);
+      }
+      commitCells(rec); polesDirty = true; redrawOverlay(); toast("Loaded mask: " + rec.size + " cells differ from what was there");
+    }
+  } catch (e) { toast("Could not open: " + e.message); }
+};
+
+// ---------- go ---------------------------------------------------------------------------------------------------
+// fit the whole map on first view: zoom to the road's extent
+{
+  let c0 = SP, c1 = 0, r0 = SP, r1 = 0;
+  for (let i = 0; i < N; i++) if (orig[i]) { const c = i % SP, r = (i / SP) | 0; c0 = Math.min(c0, c); c1 = Math.max(c1, c); r0 = Math.min(r0, r); r1 = Math.max(r1, r); }
+  view.cx = BX + (c0 + c1 + 1) / 2 * DX; view.cz = BZ + (r0 + r1 + 1) / 2 * DZ;
+  window.__fit = { w: (c1 - c0 + 2) * DX, h: (r1 - r0 + 2) * DZ };
+}
+resize();
+view.s = Math.min(W / window.__fit.w, H / window.__fit.h);
+showWp(); updateStatus(); redrawOverlay(); requestAnimationFrame(frame);
+window.__editor = { mask, get path() { return path; }, view, setTool, cellOf, lineCells, distances, doUndo, render, get poles() { return poles; } };   // handy for testing from the console
+}
+</script>
+</body>
+</html>

@@ -27,6 +27,7 @@ three things:
    hash lookup, `chaosmod.FaceLookup`; loads textures in parallel and shortens
    the fake progress bar (see tools/loadspeed.py).
 6. **Violations** - 6 instead of 3 collision pop-ups end the game (tools/violations.py).
+7. **Turn notices** - the policewoman's notices come from the waypoints' curve info, not from waypoint numbers (tools/guides.py).
 """
 import os
 import sys
@@ -34,6 +35,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import carphysics  # noqa: E402
 import endscreen  # noqa: E402
+import guides  # noqa: E402
 import loadspeed  # noqa: E402
 import tracks  # noqa: E402
 import violations  # noqa: E402
@@ -460,6 +462,7 @@ def main():
     loadspeed.hook_game(abc, print)
     tracks.hook_game(abc, print)
     violations.hook_game(abc, print)
+    guides.hook_game(abc, print)
     endscreen.hook_game(abc, print)
     violations.patch_swf(swf, print)
     endscreen.patch_swf(swf, print)
