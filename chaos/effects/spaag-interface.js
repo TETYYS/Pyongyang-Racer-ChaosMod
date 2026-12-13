@@ -77,7 +77,9 @@ const RETICLE_GAP = 5, RETICLE_LEN = 9;   // the four red lines of the crosshair
 const PRED_NOISE_BASE = 0.0012, PRED_NOISE_PER_M = 0.0000007;   // rad: the estimate's error (1 sigma) = base + per metre of range (~0.3 deg at 5.6 km)
 const PRED_NOISE_TAU_S = 1.4;     // ... wanders with this time constant
 const PRED_JITTER = 0.9;        // ... plus this share of it, fresh at every update (only the locked-on line has this error)
-const LOCK_S = 3;                    // the drone must stay in the camera's view this long before it is marked and the line becomes the fire-control line
+const BOX_JITTER_DIV = 20;           // the red square's origin and size jitter like the red line's end (same PRED_HZ updates), this many times less
+const TEXT_CELL = 1;                // the text's pixel grid, in screen px at 500 high (u): bigger = blockier text
+const LOCK_S = 3;                  // the drone must stay in the camera's view this long before it is marked and the line becomes the fire-control line
 const SEARCH_LINE_MAX = 0.4;         // the searching line (where the round would go given how the mouse moves) never gets longer than this share of the screen height
 const PRED_HZ = 15;                // the red line to where the round would land is recalculated this often (and held between)
 const GRAIN = 0.04;                // strength of the film grain (it was 0.13)
@@ -418,6 +420,9 @@ export class SpaagInterface {
     p.ny = (p.ny || 0) * k + s * gauss();
     const { r, u } = basis(this.yaw, this.pitch);
     const ex = (p.nx + PRED_JITTER * sigma * gauss()) * range, ey = (p.ny + PRED_JITTER * sigma * gauss()) * range;
+    // the red square's jitter (origin x / y and half size, as angles): the same kind of error as the line's jitter, BOX_JITTER_DIV times smaller
+    const bj = PRED_JITTER * sigma / BOX_JITTER_DIV;
+    p.bj = [bj * gauss(), bj * gauss(), bj * gauss()];
     // how far the target moves while the round flies (plus the estimate's error)
     p.disp = [t.vel[0] * T + r[0] * ex + u[0] * ey, t.vel[1] * T + r[1] * ex + u[1] * ey, t.vel[2] * T + r[2] * ex + u[2] * ey];
     p.T = T;
@@ -1018,15 +1023,48 @@ export class SpaagInterface {
     }
   }
   // -- text helpers ------------------------------------------------------------------------------------------------------------------
-  font(ctx, px, bold = false) { ctx.font = `${bold ? "bold " : ""}${Math.round(px)}px Consolas, "Lucida Console", "Courier New", monospace`; }
+  font(ctx, px, bold = false) { ctx.font = `${bold ? "bold " : ""}${Math.round(px)}px verdana, System, sans-serif`; }
+
+  /**
+   * Blocky text: canvas text is always anti-aliased, so it is drawn small (size / TEXT_CELL px) on a scratch canvas, every pixel is made fully
+   * on or off (no soft edges), and the sprite is scaled up by a whole number of screen pixels with smoothing off. Sprites are cached.
+   */
+  textSprite(s, size, color, bold, u) {
+    const cell = Math.max(1, Math.round(u * TEXT_CELL));
+    const fs = Math.max(5, Math.round(size * u / cell));
+    const key = `${s}|${fs}|${bold ? 1 : 0}|${color}`;
+    const cache = this.textCache || (this.textCache = new Map());
+    let sp = cache.get(key);
+    if (!sp) {
+      const c = document.createElement("canvas"), g = c.getContext("2d", { willReadFrequently: true });
+      g.font = `${bold ? "bold " : ""}${fs}px verdana, System, sans-serif`;
+      const w = Math.ceil(g.measureText(s).width) + 2, h = Math.ceil(fs * 1.4) + 2;
+      c.width = w; c.height = h;
+      g.font = `${bold ? "bold " : ""}${fs}px verdana, System, sans-serif`;
+      g.textAlign = "left"; g.textBaseline = "middle"; g.fillStyle = color;
+      g.fillText(s, 1, h / 2);
+      const img = g.getImageData(0, 0, w, h), d = img.data;
+      let maxA = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i] > maxA) maxA = d[i];
+      const half = maxA / 2;
+      for (let i = 3; i < d.length; i += 4) d[i] = d[i] >= half ? maxA : 0;
+      g.putImageData(img, 0, 0);
+      sp = { c, w, h };
+      if (cache.size > 300) cache.clear();
+      cache.set(key, sp);
+    }
+    return { sp, cell };
+  }
 
   text(ctx, s, x, y, { size = 11, color = GREEN, align = "left", bold = false, u = 1 } = {}) {
-    this.font(ctx, size * u, bold);
-    ctx.textAlign = align;
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = color;
+    const { sp, cell } = this.textSprite(s, size, color, bold, u);
+    const dx = Math.round(x - (align === "center" ? sp.w / 2 : align === "right" ? sp.w - 1 : 1) * cell);
+    const dy = Math.round(y - (sp.h / 2) * cell);
+    const smooth = ctx.imageSmoothingEnabled;
     ctx.shadowBlur = 0;
-    ctx.fillText(s, x, y);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(sp.c, dx, dy, sp.w * cell, sp.h * cell);
+    ctx.imageSmoothingEnabled = smooth;
   }
 
   // -- the HUD -----------------------------------------------------------------------------------------------------------------------
@@ -1079,10 +1117,13 @@ export class SpaagInterface {
     // the red square on the drone once it has been in view for LOCK_S
     if (this.phase === "live" && this.lockBox) {
       const b = this.lockBox;
+      const bj = pr.bj || [0, 0, 0];
+      const bx = b.x + flh * bj[0], by = b.y + flh * bj[1];
+      const half = Math.max(4 * u, b.half + flh * bj[2]);
       ctx.save();
       ctx.strokeStyle = RED;
       ctx.lineWidth = Math.max(1, 1.1 * u);
-      ctx.strokeRect(b.x - b.half, b.y - b.half, b.half * 2, b.half * 2);
+      ctx.strokeRect(bx - half, by - half, half * 2, half * 2);
       ctx.restore();
     }
     // reticle: four short red lines making a plus sign, the middle left empty
@@ -1289,8 +1330,7 @@ export class SpaagInterface {
     const cx = W / 2, cy = H / 2;
     if (this.phase === "ready") {
       // a solid red plate just as big as the text, white letters; a click arms the gun
-      this.font(ctx, 22 * u, true);
-      const label = "[ ARM ]", w = ctx.measureText(label).width, ph = 9 * u, pv = 6 * u, h = 22 * u;
+      const label = "[ ARM ]", ts = this.textSprite(label, 22, "#ffffff", true, u), w = (ts.sp.w - 2) * ts.cell, ph = 9 * u, pv = 6 * u, h = 22 * u;
       ctx.fillStyle = RED;
       ctx.fillRect(cx - w / 2 - ph, cy + 64 * u - h / 2 - pv, w + 2 * ph, h + 2 * pv);
       this.text(ctx, label, cx, cy + 64 * u, { size: 22, u, align: "center", bold: true, color: "#ffffff" });

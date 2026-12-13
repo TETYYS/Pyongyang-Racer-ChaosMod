@@ -49,6 +49,7 @@ export default {
   id: "honk_boost",
   name: "Honk Boosting",
   duration: 20,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     const { state } = ctx;

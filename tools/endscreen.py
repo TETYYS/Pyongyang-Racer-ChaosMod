@@ -1,7 +1,8 @@
 """Slow-finish end screen (Menu.RCongrate): the player lost to the clock, so say so, and offer a retry.
 
-RCongrate.init picks the screen by finishing time: under 8:40 "SUPERB!" (timeline frame 4: the driver with the trophy),
-else frame 1 (the car) with "CONGRATULATIONS!" (8:40 to 9 min) or "YOU MADE IT!". What this patches:
+RCongrate.init picks the screen by finishing time: under 8:00 (WIN_SECONDS; the original game's limit was 8:40) "SUPERB!"
+(timeline frame 4: the driver with the trophy), else frame 1 (the car) with "CONGRATULATIONS!" (8:00 to 9 min) or
+"YOU MADE IT!". What this patches:
 
   * Titles: plain strings in the ABC, "CONGRATULATIONS!" -> "LOSER!", "YOU MADE IT!" -> "TOO SLOW!".
   * Pictures: tools/endscreen-art/bitmap_<id>.png are the end screen's three bitmaps (157 sky/road, 159 the car, 190 the SUPERB
@@ -24,6 +25,18 @@ from swfabc import (MN_QNAME, NS_PACKAGE, TRAIT_METHOD, MethodBody, MethodInfo, 
 
 PACKAGE = "chaosmod"
 CLASS = "EndScreen"
+
+WIN_SECONDS = 480               # finishing faster than this (8:00) is the SUPERB win screen
+
+
+def u30(n: int) -> bytes:
+    """ABC variable-length unsigned integer (pushshort's operand)."""
+    out = bytearray()
+    while True:
+        b, n = n & 0x7F, n >> 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
 
 TITLES = {"CONGRATULATIONS!": "LOSER!", "YOU MADE IT!": "TOO SLOW!"}
 TEXTS = {
@@ -67,7 +80,7 @@ def hook_game(abc, log) -> None:
         if abc.strings.count(old) != 1:
             raise RuntimeError("end screen text %r not found exactly once" % old)
         abc.strings[abc.strings.index(old)] = new
-    log("endscreen: 8:40-9:00 text -> 'Too slow! Your snail pace was ...'")
+    log("endscreen: slow-finish text -> 'Too slow! Your snail pace was ...'")
 
     def string(s):
         if s in abc.strings[1:]:
@@ -99,7 +112,7 @@ def hook_game(abc, log) -> None:
     orig = abc.methods[trait.index]
 
     # The original win test is `d.minutes < 8 && d.seconds < 40`, which fails for every time whose seconds are 40..59 (7:40 was
-    # "LOSER!"). Same-length replacement: `d.minutes * 60 + d.seconds < 520` (20 bytes, padded with nops).
+    # "LOSER!"). Same-length replacement: `d.minutes * 60 + d.seconds < 480` (20 bytes, padded with nops).
     body_code = bytearray(orig.body.code)
     GETLOCAL1, GETPROPERTY, PUSHBYTE, LESSTHAN, DUP, IFFALSE, POP = 0xD1, 0x66, 0x24, 0xAD, 0x2A, 0x12, 0x29
     at = body_code.find(bytes([GETLOCAL1, GETPROPERTY]))
@@ -116,12 +129,12 @@ def hook_game(abc, log) -> None:
     minutes, seconds = bytes(body_code[at + 1:at + 4]), bytes(body_code[at + 14:at + 17])
     new = (bytes([GETLOCAL1]) + minutes + bytes([PUSHBYTE, 60, 0xA2])          # multiply
            + bytes([GETLOCAL1]) + seconds + bytes([0xA0])                       # add
-           + bytes([0x25, 0x88, 0x04, LESSTHAN]))                              # pushshort 520, lessthan
+           + bytes([0x25]) + u30(WIN_SECONDS) + bytes([LESSTHAN]))             # pushshort 480, lessthan
     new += b"\x02" * (20 - len(new))                                            # nop padding keeps the jump offsets valid
     assert len(new) == 20
     body_code[at:at + 20] = new
     orig.body.code = bytes(body_code)
-    log("endscreen: SUPERB test fixed (minutes < 8 && seconds < 40 -> minutes * 60 + seconds < 520)")
+    log("endscreen: SUPERB test fixed (minutes < 8 && seconds < 40 -> minutes * 60 + seconds < %d)" % WIN_SECONDS)
     orig_name = qname(pub, "chaosOrig_init")
     code, _ = assemble([("getlocal", 0), ("pushscope",), ("getlocal", 0), ("callpropvoid", orig_name, 0),
                         ("getlex", me), ("getlocal", 0), ("callpropvoid", qname(pub, "afterInit"), 1), ("returnvoid",)])

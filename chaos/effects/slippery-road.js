@@ -15,6 +15,7 @@ export default {
   id: "slippery_road",
   name: "Slippery Road",
   duration: 35,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     acquireSlip(ctx.game, "slippery_road");

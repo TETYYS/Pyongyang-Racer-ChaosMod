@@ -33,7 +33,7 @@ import { readPath, playerPose, locate, frameAt, worldAt, alongOf, latOf } from "
 import { sounds } from "../sound.js";
 import { playerLat, turnTo } from "./spike-strip.js";
 import { mineMan, POSE, THROW_RELEASE, loadGunmanHead, loadMine } from "./troll-mine-model.js";
-import { rad2deg, rand, clamp, setProp as set, heightAt, spawnFx, dropFx, emitPuff, updatePuffs, fireball, stepExplosion, blowUpCar, wreckStep, endWreck } from "./rocket-fx.js";
+import { rad2deg, rand, clamp, setProp as set, heightAt, spawnFx, dropFx, emitPuff, updatePuffs, fireball, stepExplosion, blowUpCar, carWrecked, wreckStep, endWreck } from "./rocket-fx.js";
 
 const ID = "troll_mine";
 
@@ -384,6 +384,7 @@ export default {
   id: ID,
   name: "Trollface, Mine",
   duration: 40,
+  stack: "multi",            // triggered again while it runs: a second man, with his own timer (twice the mines)
 
   start(ctx) {
     const { state, game } = ctx;
@@ -405,13 +406,13 @@ export default {
 
   tick(ctx, dtMs) {
     const { bridge, game, state } = ctx;
-    if (state.phase === "none") { ctx.engine.stopEffect(ID); return; }
+    if (state.phase === "none") { ctx.engine.stopEffect(ctx); return; }
     if (!game.isRacing()) return;
     const p = playerPose(ctx);
     const out = bridge.get(game.player("isCarOut")) === true;
 
     if (state.phase === "loading") {
-      if (loading.error) { ctx.log?.("troll mine assets: " + loading.error.message); ctx.engine.stopEffect(ID); return; }
+      if (loading.error) { ctx.log?.("troll mine assets: " + loading.error.message); ctx.engine.stopEffect(ctx); return; }
       if (!loading.head || !loading.mine) return;
       heightAt(ctx, p.x, p.z);
       const mine = loading.mine;
@@ -420,7 +421,7 @@ export default {
       if (state.mineProp >= 0) set(ctx, state.mineProp, "visible", false);
       if (!state.man.ok || state.mineProp < 0 || !spawnFx(ctx, [], undefined, PUFFS)) {
         ctx.log?.("troll mine meshes failed: " + game.getPhysics("lastError"));
-        ctx.engine.stopEffect(ID);
+        ctx.engine.stopEffect(ctx);
         return;
       }
       state.phase = "idle";
@@ -435,13 +436,13 @@ export default {
     // driving onto an armed mine (not while the game is putting the car back, and a jump of the car is a reset, not a drive)
     const last = state.last;
     state.last = { x: p.x, z: p.z };
-    if (state.mine?.phase === "armed" && !state.wreck && !out && last && Math.hypot(p.x - last.x, p.z - last.z) < TELEPORT && drovOnto(ctx, last, p)) detonate(ctx, p);
+    if (state.mine?.phase === "armed" && !carWrecked(ctx) && !out && last && Math.hypot(p.x - last.x, p.z - last.z) < TELEPORT && drovOnto(ctx, last, p)) detonate(ctx, p);
     wreckStep(ctx, dtMs, p, out);
 
     // an attack that has begun (the throw, the mine in the air or armed, the blast and the wreck) is played to its end
     if (state.phase === "throw" || state.mine || state.explo || state.wreck) ctx.durationMs += dtMs;
     if (state.phase === "idle") {
-      if (ctx.elapsedMs >= state.nextAt && ctx.remainingMs > NO_NEW_ATTACK_MS && !out && !state.wreck) spawnMan(ctx, p);
+      if (ctx.elapsedMs >= state.nextAt && ctx.remainingMs > NO_NEW_ATTACK_MS && !out && !carWrecked(ctx)) spawnMan(ctx, p);
     } else if (state.attack) {
       stepAttack(ctx, dtMs, p, out);
     }

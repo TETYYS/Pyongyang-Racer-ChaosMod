@@ -284,8 +284,9 @@ hole's circle, so a fast car can't jump one). Crawling over a hole slower than 6
 
 - one random wheel disappears (`m_FLWheelObject` etc. `.visible`; hidden every frame because the game's LOD code
   shows all four again now and then) and is thrown off the car as a loose wheel that bounces away down the road,
-- you get a **penalty**: `game.addTimePenalty(5)` moves the HUD timer's start time (`m_TimerView._stime`) back,
-  so the clock jumps +5 s (this is what the finish time uses), and `game.penalties` counts them; the engine also
+- you get a **penalty**: `game.addTimePenalty(5)` moves the HUD timer's start time (`m_TimerView._stime`) back
+  and the player's `m_LapTimes[0]` with it (the finish screen shows `m_LapTimes[lap] - m_LapTimes[0]`, not the HUD value),
+  so the clock jumps +5 s and the finish time agrees, and `game.penalties` counts them; the engine also
   fires a `penalty` event (`{ count, seconds, wheel }`),
 - the car grinds to a halt (its velocity is scaled down every frame, then held at 0 whatever the throttle does)
   and 1.2 s later is put back on the track with the game's own

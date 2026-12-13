@@ -24,10 +24,11 @@ const LANES = [-265, -660, -1060];          // lane centres, to the right of the
 const LANES_ONCOMING = [-150, -640, -1040];
 const ONCOMING_SHARE = 0.2;                 // share of the holes in the oncoming lanes
 const LANE_JITTER = 170;                    // random sideways offset inside a lane
-const MAX_HOLES = 14;
-const SPAWN_EVERY_MS = 900;
+const MAX_HOLES = 28;
+const SPAWN_EVERY_MS = 450;
 const SPAWN_MIN = 9000, SPAWN_MAX = 17000;  // spawn this far ahead (along the path)
-const MIN_GAP = 1800;                       // no new hole closer than this to another
+const MIN_GAP = 900;                      // no new hole closer than this to another (of the same activation)
+const OVERLAP_GAP = 600;                    // ... and closer than this to a hole of another activation (they would lie on top of each other)
 const DROP_FAR = 30000, DROP_BEHIND = 5000;
 const RADIUS_MIN = 190, RADIUS_MAX = 270;   // size of a hole
 const HIT_SCALE = 0.8, HIT_EXTRA = 40;      // hit circle = radius * HIT_SCALE + HIT_EXTRA (the car is ~140 wide)
@@ -83,11 +84,18 @@ function holeSpot(path, p, loc, dist) {
   return { x: spot.x - sz * lane, z: spot.z + sx * lane };
 }
 
+// There can be several activations of this effect at once (stack "multi"): each has its own holes and timer, but there is only one car.
+const others = (ctx) => ctx.engine.instances(ctx.effect.id).filter((c) => c !== ctx);
+const allHoles = (ctx) => ctx.engine.instances(ctx.effect.id).flatMap((c) => c.state.holes || []);
+/** Another activation has the car crashed or just put back (its wheel is off / the car is safe for a moment): no hole counts then. */
+const otherBusy = (ctx) => others(ctx).some((c) => c.state.crash && (c.state.crash.crashed || c.state.crash.safeMs > 0));
+
 function spawn(ctx, p, loc) {
   const { bridge, game, state } = ctx;
   const spot = holeSpot(state.path, p, loc, SPAWN_MIN + Math.random() * (SPAWN_MAX - SPAWN_MIN));
   if (!spot) return;
-  for (const h of state.holes) if (Math.hypot(h.x - spot.x, h.z - spot.z) < MIN_GAP) return;
+  // (the spacing is each activation's own, so two of them make twice the holes; only a hole right on top of another one is refused)
+  for (const h of allHoles(ctx)) if (Math.hypot(h.x - spot.x, h.z - spot.z) < (state.holes.includes(h) ? MIN_GAP : OVERLAP_GAP)) return;
   const y = bridge.call(game.client("m_Terrain.GetHeightInfo"), [spot.x, spot.z]);
   if (typeof y !== "number") return;      // off the map
   const radius = RADIUS_MIN + Math.random() * (RADIUS_MAX - RADIUS_MIN);
@@ -133,10 +141,12 @@ export default {
   id: "pot_holes",
   name: "Pot Holes",
   duration: 30,
+  stack: "multi",            // triggered again while it runs: a second activation, with its own holes and timer (twice the holes)
 
   start(ctx) {
     ctx.state.holes = [];
-    ctx.state.crash = new WheelCrash(ctx, {}, () => { ctx.state.clearNear = true; });
+    // (the car is put down somewhere: the holes near it are removed, those of the other activations too)
+    ctx.state.crash = new WheelCrash(ctx, {}, () => { ctx.state.clearNear = true; for (const c of others(ctx)) c.state.clearNear = true; });
     ctx.state.acc = SPAWN_EVERY_MS;
     ctx.state.warned = false;
     ctx.state.path = readPath(ctx);
@@ -153,6 +163,7 @@ export default {
       state.last = null;
       return;
     }
+    const busy = otherBusy(ctx);       // another activation's wheel is off: this one must not take a second one
 
     if (state.clearNear) {
       state.clearNear = false;
@@ -161,8 +172,8 @@ export default {
 
     // driving into a hole
     const last = state.last || p;
-    state.last = { x: p.x, z: p.z };
-    if (state.crash.safeMs <= 0) {
+    state.last = busy ? null : { x: p.x, z: p.z };
+    if (!busy && state.crash.safeMs <= 0) {
       for (const h of state.holes) {
         if (h.slow || !crossed(h, last.x, last.z, p.x, p.z)) continue;
         if (speed < MIN_HIT_SPEED) { h.slow = true; continue; }   // crawled over it: nothing happens

@@ -170,13 +170,14 @@ export function flyRocket(ctx, dt, p, out, dress, hitOpts) {
   const tprev = r.tprev || new Map();
   const len = Math.hypot(r.x - prev.x, r.z - prev.z);
   const steps = Math.max(1, Math.ceil(len / 30));
+  const gone = carWrecked(ctx);            // your car is already blown up (by another activation): a rocket flies through the wreck
   let hit = null, hx = r.x, hz = r.z, hy = r.y;
   for (let i = 1; i <= steps && !hit; i++) {
     const k = i / steps;
     const rx = prev.x + (r.x - prev.x) * k, rz = prev.z + (r.z - prev.z) * k, ry = prev.y + (r.y - prev.y) * k;
     const cx = prev.cx + (p.x - prev.cx) * k, cz = prev.cz + (p.z - prev.cz) * k;
     const along = (rx - cx) * ax + (rz - cz) * az, lat = -(rx - cx) * az + (rz - cz) * ax;
-    if (Math.abs(along) < CAR_HALF_LEN + HIT_PAD && Math.abs(lat) < CAR_HALF_WID + HIT_PAD && Math.abs(ry - carY) < HIT_H) {
+    if (!gone && Math.abs(along) < CAR_HALF_LEN + HIT_PAD && Math.abs(lat) < CAR_HALF_WID + HIT_PAD && Math.abs(ry - carY) < HIT_H) {
       hit = "player"; hx = rx; hz = rz; hy = ry;
       continue;
     }
@@ -271,6 +272,14 @@ export function fireball(ctx, x, y, z, k = 1) {
 }
 
 // -- your car, blown up -------------------------------------------------------------------------------------------------------------
+/**
+ * Is your car blown up right now (by any running effect)? Several activations of Griefer trollface, Ambush and Trollface, Mine can
+ * run at once; while one has the car wrecked the others' rockets and mines pass through it, so it is not blown up (and put back) twice.
+ */
+export function carWrecked(ctx) {
+  return ctx.engine.active.some((a) => a.ctx.state.wreck);
+}
+
 /** Your car is hit: fireball, the wheels fly off, the body is gone and the car is stopped; wreckStep() puts it back on the track. */
 export function blowUpCar(ctx, p) {
   const { state } = ctx;

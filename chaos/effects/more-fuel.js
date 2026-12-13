@@ -17,6 +17,7 @@ export default {
   id: "more_fuel",
   name: "More Fuel",
   duration: 20,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     ctx.state.acc = CHECK_MS; // first check right away

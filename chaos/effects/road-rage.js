@@ -137,6 +137,15 @@ export default {
   id: "road_rage",
   name: "Road Rage",
   duration: 40,
+  stack: "extend",           // triggered again while it runs: the time is added
+
+  // Time was added: a car that was already leaving (the end was near) turns round and comes back for you.
+  extend(ctx) {
+    if (ctx.state.mode !== "leave") return;
+    ctx.state.mode = "chase";
+    ctx.state.actMs = 0;
+    emit(ctx, "chase");
+  },
 
   start(ctx) {
     const { state, game } = ctx;

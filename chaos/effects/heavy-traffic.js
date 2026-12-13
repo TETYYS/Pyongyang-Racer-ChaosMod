@@ -37,20 +37,21 @@ const SPEED_MIN = 0.35, SPEED_MAX = 0.6; // of that
 // middle of the road, so the two directions differ: oncoming cars use their own set.
 const LANES = [-265, -660, -1060];
 const LANES_ONCOMING = [-150, -640, -1040];
-const MAX_CARS = 18;
+const MAX_CARS = 36;
 // One-way course (Nürburgring). The road is ~2300 wide and the waypoint path runs along its middle.
 const RING_LANES = [-600, 0, 600];
 const RING_SPEED_MIN = 1.15, RING_SPEED_MAX = 1.5;   // of the normal top speed
-const RING_MAX_CARS = 14;
+const RING_MAX_CARS = 28;
 const RING_BEHIND_MIN = 9000, RING_BEHIND_MAX = 17000;   // spawn this far behind the player
 const RING_DROP_FAR = 26000;
 const RING_TURN_RATE = 2.6;              // they are fast: they have to be able to take the bends
 const ONCOMING_SHARE = 0.5;            // share of the cars that come the other way
-const SPAWN_EVERY_MS = 400;
+const SPAWN_EVERY_MS = 200;
 const SPAWN_MIN = 10000, SPAWN_MAX = 20000;  // spawn this far ahead (along the path)
 const DROP_FAR = 34000;                  // removed when further than this from the player...
 const DROP_BEHIND = 6000;                // ...or this far behind (in the direction the player is facing)
-const MIN_GAP = 2200;                    // no new car closer than this to another one
+const MIN_GAP = 1100;                   // no new car closer than this to another one (of the same activation)
+const OVERLAP_GAP = 600;                 // ... and closer than this to a car of another activation (they would drive through each other)
 const TURN_RATE = 1.2;                   // rad/s, how fast a car can turn towards the next waypoint
 const PLAYER_HALF_LEN = 150, PLAYER_HALF_WID = 70;   // the player's car, for collisions
 const RESTITUTION = 0.25;
@@ -67,6 +68,11 @@ function retarget(path, car) {
   car.sx = sx; car.sz = sz;
   car.tx = path[car.t][0] - sz * car.lane;
   car.tz = path[car.t][1] + sx * car.lane;
+}
+
+/** Every Heavy Traffic car on the road: there can be several activations of the effect (each with its own cars and its own timer). */
+function allCars(ctx) {
+  return ctx.engine.instances(ctx.effect.id).flatMap((c) => c.state.cars || []);
 }
 
 function spawn(ctx, path, p, loc) {
@@ -100,7 +106,8 @@ function spawn(ctx, path, p, loc) {
   retarget(path, car);
   car.x = spot.x - car.sz * car.lane;
   car.z = spot.z + car.sx * car.lane;
-  for (const o of state.cars) if (Math.hypot(o.x - car.x, o.z - car.z) < MIN_GAP) return;
+  // (the spacing is each activation's own, so two of them make twice the traffic; only a car right on top of another one is refused)
+  for (const o of allCars(ctx)) if (Math.hypot(o.x - car.x, o.z - car.z) < (state.cars.includes(o) ? MIN_GAP : OVERLAP_GAP)) return;
   car.hx = car.sx; car.hz = car.sz;
   car.w = mesh.size[0];
   car.l = mesh.size[1];
@@ -137,7 +144,8 @@ function place(ctx, car, teleport = false) {
 /** Touching a traffic car is a violation, like bumping a parked car (one per BUMP_COOLDOWN_MS, however long the contact lasts). */
 function bump(ctx) {
   const now = performance.now();
-  if (now - (ctx.state.lastBump ?? -1e9) < BUMP_COOLDOWN_MS) return;
+  const last = Math.max(...ctx.engine.instances(ctx.effect.id).map((c) => c.state.lastBump ?? -1e9));   // (shared by the activations: still one violation)
+  if (now - last < BUMP_COOLDOWN_MS) return;
   ctx.state.lastBump = now;
   ctx.engine.violations.report("traffic");
 }
@@ -150,6 +158,19 @@ function destroy(ctx, car) {
 
 function drop(ctx, car) {
   ctx.bridge.call(`${PHYS}::dropTraffic`, [car.n]);
+}
+
+/**
+ * Takes this activation's cars off the road. The traffic list is shared with Road Rage (its car is one of the list's meshes)
+ * and with the other activations of this effect, and clearTraffic would remove their cars too (and renumber the list
+ * under them), so the whole list is only cleared when none of them is running; otherwise just our own cars are dropped.
+ */
+function removeAll(ctx) {
+  if (ctx.engine.active.some((a) => a.ctx !== ctx && (a.effect.id === "road_rage" || a.effect.id === ctx.effect.id))) {
+    for (const car of ctx.state.cars || []) drop(ctx, car);
+  } else {
+    ctx.bridge.call(`${PHYS}::clearTraffic`, []);
+  }
 }
 
 /** Bounce the player off a car it is overlapping. */
@@ -192,6 +213,7 @@ export default {
   id: "heavy_traffic",
   name: "Heavy Traffic",
   duration: 40,
+  stack: "multi",            // triggered again while it runs: a second activation, with its own cars and timer (twice the traffic)
 
   start(ctx) {
     ctx.state.cars = [];
@@ -201,8 +223,8 @@ export default {
     // track 1 is Pyongyang (two-way traffic); every other course has a single carriageway
     ctx.state.oneWay = ctx.bridge.num("common.RGameCommon::g_TrackID", 1) !== 1;
     ensureAtlases();
-    ctx.bridge.call(`${PHYS}::clearTraffic`, []);
-    ctx.engine.targets.provide(ctx.effect.id, () => ctx.state.cars.map((car) => (
+    removeAll(ctx);            // (cars left over from an earlier run; with no other traffic running the whole list is cleared)
+    ctx.engine.targets.provide(ctx.key, () => ctx.state.cars.map((car) => (
       { key: car, x: car.x, z: car.z, hx: car.hx, hz: car.hz, halfLen: car.l / 2, halfWid: car.w / 2, hit: () => destroy(ctx, car) })));
   },
 
@@ -220,6 +242,7 @@ export default {
       car.z = ctx.bridge.num(`${PHYS}::traffic.${car.n}.z`, car.z);
     }
     // steer the cars (the game moves them: place() sets their velocity)
+    const everyCar = allCars(ctx);        // (a car also keeps its distance to the cars of another activation)
     for (const car of state.cars) {
       // next waypoint once the current one is (nearly) reached
       for (let k = 0; k < 3; k++) {
@@ -239,7 +262,7 @@ export default {
 
       // a slower car close ahead in about the same lane: match its speed instead of driving into it
       let speed = car.base ?? (car.base = car.speed);
-      for (const o of state.cars) {
+      for (const o of everyCar) {
         if (o === car) continue;
         const ox = o.x - car.x, oz = o.z - car.z;
         const ahead = ox * car.hx + oz * car.hz;
@@ -269,8 +292,8 @@ export default {
   },
 
   stop(ctx) {
-    ctx.engine.targets.withdraw(ctx.effect.id);
-    ctx.bridge.call(`${PHYS}::clearTraffic`, []);
+    ctx.engine.targets.withdraw(ctx.key);
+    removeAll(ctx);
     ctx.state.cars = [];
   },
 };

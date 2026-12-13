@@ -495,6 +495,7 @@ export default {
   id: "electric_vehicle",
   name: "Chinese import",
   duration: 30,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     const { state, game, bridge } = ctx;

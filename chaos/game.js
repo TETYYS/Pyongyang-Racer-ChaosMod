@@ -105,9 +105,21 @@ export class Game {
    * extra. Unlike addTimePenalty this is not a penalty (no count).
    */
   shiftTimer(ms) {
-    const path = this.client("m_TimerView._stime");
-    const start = this.bridge.num(path);
-    if (start != null && Number.isFinite(ms) && ms !== 0) this.bridge.set(path, start + ms);
+    if (Number.isFinite(ms) && ms !== 0) this._shiftRaceStart(ms);
+  }
+
+  /**
+   * Moves the start of the race by ms in both places the game keeps it: the HUD timer shows now - m_TimerView._stime, but the finish
+   * screen (RCongrate) shows m_LapTimes[lap] - m_LapTimes[0] of the player's car (raw getTimer() values pushed at the start and at
+   * each lap). Shifting only _stime leaves the two disagreeing. (The game's own pause shifts both too, see RGameClient.pause.)
+   */
+  _shiftRaceStart(ms) {
+    const stime = this.client("m_TimerView._stime");
+    const start = this.bridge.num(stime);
+    if (start != null) this.bridge.set(stime, start + ms);
+    const lap0 = this.player("m_LapTimes.0");
+    const t0 = this.bridge.num(lap0);
+    if (t0 != null) this.bridge.set(lap0, t0 + ms);
   }
 
   // -- fuel ----------------------------------------------------------------
@@ -291,9 +303,7 @@ export class Game {
    * makes the clock jump forward. Counts a penalty too. Returns the number of penalties so far.
    */
   addTimePenalty(seconds) {
-    const path = this.client("m_TimerView._stime");
-    const start = this.bridge.num(path);
-    if (start != null) this.bridge.set(path, start - seconds * 1000);
+    this._shiftRaceStart(-seconds * 1000);
     this.penalties = (this.penalties || 0) + 1;
     return this.penalties;
   }

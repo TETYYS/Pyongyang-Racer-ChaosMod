@@ -7,10 +7,18 @@
 //     duration: 30,                 // seconds; 0 = one-shot effect
 //     weight: 1,                    // optional relative chance of being offered
 //     exclusive: "cutscene",        // optional group: never runs together with another effect of it, they are queued instead
-//     start(ctx) {}, tick(ctx, dtMs) {}, stop(ctx) {}   // all optional
+//     stack: "extend",              // optional, what triggering it again while it runs does (see trigger()):
+//                                   //   (none)   restart: the running one is stopped and a new one starts
+//                                   //   "extend" the running one lasts `duration` longer (start() is not called again)
+//                                   //   "multi"  a second, independent activation starts next to the running one (own state, own timer)
+//                                   //   "queue"  (with `exclusive`) every trigger is queued, one after the other
+//     start(ctx) {}, tick(ctx, dtMs) {}, stop(ctx) {},  // all optional
+//     extend(ctx, addedMs) {}       // optional, "extend" only: called when time has been added to the running activation
 //   }
-// ctx = { bridge, game, engine, effect, state: {}, durationMs, elapsedMs, remainingMs, log }
-// `ctx.state` is a scratch object private to one activation.
+// ctx = { bridge, game, engine, effect, key, state: {}, durationMs, elapsedMs, remainingMs, log }
+// `ctx.state` is a scratch object private to one activation. `ctx.key` identifies the activation ("fuel_leak#3"); with
+// stack "multi" there can be several activations of one effect, so an effect that stops itself calls `engine.stopEffect(ctx)`
+// (stopEffect("id") stops every activation of that effect) and registers anything it shares with others under `ctx.key`.
 
 import { Violations } from "./violations.js";
 import { Targets } from "./targets.js";
@@ -67,8 +75,9 @@ export class ChaosEngine extends EventTarget {
     this.game = game;
     this.settings = settings;
     this.effects = new Map();
-    this.active = [];          // { effect, ctx }
-    this.queue = [];           // ids of exclusive effects waiting for the running one of their group to end
+    this.active = [];          // { effect, ctx } (an effect with stack "multi" can be in it several times)
+    this._uid = 0;             // activation counter, for ctx.key
+    this.queue = [];           // ids of exclusive effects waiting for the running one of their group to end (an id can be in it twice)
     this._queueIdleMs = 0;
     this.history = [];         // last triggered effects, newest first
     this.round = 0;
@@ -159,7 +168,7 @@ export class ChaosEngine extends EventTarget {
         ctx.elapsedMs += dt;
         ctx.remainingMs = Math.max(0, ctx.durationMs - ctx.elapsedMs);
         this._invoke(entry.effect, "tick", ctx, dt);
-        if (ctx.remainingMs <= 0) this.stopEffect(entry.effect.id);
+        if (ctx.remainingMs <= 0) this.stopEffect(ctx);
       }
       this._pumpQueue(dt);
       this.elapsedMs += dt;
@@ -271,7 +280,7 @@ export class ChaosEngine extends EventTarget {
       ctx.errors = (ctx.errors || 0) + 1;
       if (ctx.errors > 20 && method === "tick") {
         console.error(`[chaos] stopping ${effect.id} after repeated errors`);
-        this.stopEffect(effect.id);
+        this.stopEffect(ctx);
       }
     }
   }
@@ -279,14 +288,16 @@ export class ChaosEngine extends EventTarget {
   /**
    * Start an effect now (also used by the "Run" buttons in the settings panel). An effect with `exclusive: "<group>"` never
    * runs together with another of its group (the cutscene-like ones: they stop time, take over the camera or the picture):
-   * if one is running (or already waiting), it is queued and starts when the others are over (see _pumpQueue).
+   * if one is running (or already waiting), it is queued and starts when the others are over (see _pumpQueue). Only one
+   * of an effect is queued, unless it has stack "queue": then each trigger adds another to the queue.
+   * Triggering an effect that is already running does what its `stack` says (see the top of this file).
    */
   trigger(effectId) {
     const effect = this.effects.get(effectId);
     if (!effect) throw new Error("unknown effect " + effectId);
     const group = effect.exclusive;
     if (group && (this.active.some((a) => a.effect.exclusive === group) || this.queue.some((id) => this.effects.get(id)?.exclusive === group))) {
-      if (!this.queue.includes(effectId)) {
+      if (effect.stack === "queue" || !this.queue.includes(effectId)) {
         this.queue.push(effectId);
         this._dirty = true;
         this.dispatchEvent(new CustomEvent("effectqueue", { detail: { id: effectId, name: effect.name } }));
@@ -315,38 +326,68 @@ export class ChaosEngine extends EventTarget {
 
   _start(effect) {
     const effectId = effect.id;
-    this.stopEffect(effectId); // re-triggering restarts the timer
     const durationMs = Math.max(0, effect.duration * 1000);
+    if (effect.stack === "extend" && durationMs > 0) {
+      // already running: it just lasts longer (the effect carries on as it is; start() is not called again)
+      const running = this.active.find((a) => a.effect.id === effectId);
+      if (running) {
+        const ctx = running.ctx;
+        ctx.durationMs += durationMs;
+        ctx.remainingMs = Math.max(0, ctx.durationMs - ctx.elapsedMs);
+        this._invoke(effect, "extend", ctx, durationMs);
+        this._noteStarted(effect);
+        return;
+      }
+    } else if (effect.stack !== "multi") {
+      this.stopEffect(effectId); // re-triggering restarts the timer
+    }
     const ctx = {
-      bridge: this.bridge, game: this.game, engine: this, effect,
+      bridge: this.bridge, game: this.game, engine: this, effect, key: `${effectId}#${++this._uid}`,
       state: {}, durationMs, elapsedMs: 0, remainingMs: durationMs,
       log: (...a) => console.log(`[chaos:${effect.id}]`, ...a),
     };
     this._invoke(effect, "start", ctx);
-    this.history.unshift({ id: effect.id, name: effect.name, at: Date.now() });
-    this.history.length = Math.min(this.history.length, 10);
     if (durationMs > 0) {
       this.active.push({ effect, ctx });
     } else {
       this._invoke(effect, "stop", ctx);
     }
+    this._noteStarted(effect);
+  }
+
+  _noteStarted(effect) {
+    this.history.unshift({ id: effect.id, name: effect.name, at: Date.now() });
+    this.history.length = Math.min(this.history.length, 10);
     this._dirty = true;
     this.dispatchEvent(new CustomEvent("effectstart", { detail: { id: effect.id, name: effect.name } }));
   }
 
-  stopEffect(effectId) {
-    const i = this.active.findIndex((a) => a.effect.id === effectId);
+  /** The running activations (their ctx) of an effect: more than one only for an effect with stack "multi". */
+  instances(effectId) {
+    return this.active.filter((a) => a.effect.id === effectId).map((a) => a.ctx);
+  }
+
+  /**
+   * Stops a running effect. A ctx stops that one activation (what an effect calls to end itself); an effect id stops every
+   * activation of the effect.
+   */
+  stopEffect(target) {
+    if (typeof target === "string") {
+      for (const ctx of this.instances(target)) this.stopEffect(ctx);
+      return;
+    }
+    const i = this.active.findIndex((a) => a.ctx === target);
     if (i < 0) return;
     const [entry] = this.active.splice(i, 1);
     this._invoke(entry.effect, "stop", entry.ctx);
     this._dirty = true;
-    this.dispatchEvent(new CustomEvent("effectstop", { detail: { id: effectId } }));
+    this.dispatchEvent(new CustomEvent("effectstop", { detail: { id: entry.effect.id } }));
   }
 
   stopAll() {
     this.queue.length = 0;     // nothing waiting starts after a stop-all / the end of the race
     this._queueIdleMs = 0;
-    for (const a of [...this.active]) this.stopEffect(a.effect.id);
+    for (const a of [...this.active]) this.stopEffect(a.ctx);
   }
 
   setPaused(p) {
@@ -378,6 +419,7 @@ export class ChaosEngine extends EventTarget {
       })),
       active: this.active.map((a) => ({
         id: a.effect.id,
+        key: a.ctx.key,
         name: a.effect.name,
         durationMs: a.ctx.durationMs,
         remainingMs: a.ctx.remainingMs,

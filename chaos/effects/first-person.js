@@ -71,6 +71,7 @@ export default {
   id: ID,
   name: "First Person",
   duration: 40,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     ctx.state.zoom = null;

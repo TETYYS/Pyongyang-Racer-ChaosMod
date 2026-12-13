@@ -62,6 +62,7 @@ export default {
   id: "double_decker_bus",
   name: "UK import",
   duration: 30,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     ctx.state.base = null;

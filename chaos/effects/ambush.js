@@ -39,7 +39,7 @@ import { collide } from "./heavy-traffic.js";
 import { loadM150, towFlames, toWorld, farBox } from "./ambush-model.js";
 import {
   PHYS, rad2deg, rand, clamp, setProp as set, heightAt, CAR_H, CAR_HALF_LEN, CAR_HALF_WID, HIT_PAD, spawnFx, dropFx, emitPuff, updatePuffs,
-  placeFlame, launchRocket, flyRocket, haltRocket, stepExplosion, fireball, wreckStep, endWreck,
+  placeFlame, launchRocket, flyRocket, haltRocket, stepExplosion, fireball, carWrecked, wreckStep, endWreck,
 } from "./rocket-fx.js";
 
 const ID = "ambush";
@@ -269,7 +269,7 @@ function fire(ctx, p) {
   const range = hd + FLIGHT_EXTRA;
   const los = state.los;
   const blocked = (x0, y0, z0, x1, y1, z1) => !los.clear(x0, y0, z0, x1, y1, z1, true);
-  const { dir } = launchRocket(ctx, n, c, yaw, 0, MISSILE_START, range, [state.mesh.flames], ID,
+  const { dir } = launchRocket(ctx, n, c, yaw, 0, MISSILE_START, range, [state.mesh.flames], ctx.key,
     { car: p, profile, blocked, accel: MISSILE_ACCEL, maxSpeed: MISSILE_SPEED, homing: MISSILE_HOMING, homingMin: HOMING_MIN, maxS: range / MISSILE_START + 1 });
   // the flames go with it, moved by the game's tick too (written by the page every frame, they lagged behind the missile on some frames)
   const fl = state.mesh.flames;
@@ -420,7 +420,7 @@ function stepVehicle(ctx, dt, p, out) {
       state.unseenMs = sees ? 0 : state.unseenMs + dt;
       if (state.unseenMs > RELOCATE_MS) { startLeaving(ctx, true); break; }
       // it fires as soon as it faces you and sees you: as far away as it can
-      if (!out && !state.wreck && sees && Math.abs(facing) < AIM_TOL && dist > MIN_FIRE_DIST) {
+      if (!out && !carWrecked(ctx) && sees && Math.abs(facing) < AIM_TOL && dist > MIN_FIRE_DIST) {
         fire(ctx, p);
         state.phase = "fired"; state.phaseMs = 0;
       }
@@ -443,6 +443,7 @@ export default {
   id: ID,
   name: "Ambush",
   duration: 40,
+  stack: "multi",            // triggered again while it runs: a second vehicle, with its own timer (twice the ambushes)
 
   start(ctx) {
     const { state, game, bridge } = ctx;
@@ -454,7 +455,7 @@ export default {
     state.flyby = null; state.blastMs = 0; state.gy = 0; state.totalMs = 0;
     ensureAssets();
     for (const s of ["bgm_71_tow", "flyby", "rpg_explosion"]) sounds.load(s);
-    ctx.engine.targets.provide(ID, () => {
+    ctx.engine.targets.provide(ctx.key, () => {
       const v = state.veh;
       if (!v || !["drive", "aim", "fired", "leave"].includes(state.phase)) return [];
       return [{ key: v, x: v.x, z: v.z, hx: -Math.sin(v.yaw), hz: -Math.cos(v.yaw), halfLen: state.size.len / 2 * VEH_SCALE, halfWid: state.size.wid / 2 * VEH_SCALE, hit: () => destroyVehicle(ctx) }];
@@ -464,20 +465,20 @@ export default {
 
   tick(ctx, dtMs) {
     const { bridge, game, state } = ctx;
-    if (state.phase === "none") { ctx.engine.stopEffect(ID); return; }
+    if (state.phase === "none") { ctx.engine.stopEffect(ctx); return; }
     if (!game.isRacing()) return;
     const p = playerPose(ctx);
     const out = bridge.get(game.player("isCarOut")) === true;
 
     if (state.phase === "loading") {
-      if (loading.error) { ctx.log?.("ambush model: " + loading.error.message); ctx.engine.stopEffect(ID); return; }
+      if (loading.error) { ctx.log?.("ambush model: " + loading.error.message); ctx.engine.stopEffect(ctx); return; }
       if (!loading.model || state.los === null) return;
-      if (state.los === false) { ctx.log?.("no line-of-sight data for this track"); ctx.engine.stopEffect(ID); return; }
+      if (state.los === false) { ctx.log?.("no line-of-sight data for this track"); ctx.engine.stopEffect(ctx); return; }
       state.model = loading.model;
       state.size = loading.model.size;
       if (!buildMeshes(ctx, loading.model) || !spawnFx(ctx, ["flash", "blast"], undefined, PUFFS)) {
         ctx.log?.("ambush meshes failed: " + game.getPhysics("lastError"));
-        ctx.engine.stopEffect(ID);
+        ctx.engine.stopEffect(ctx);
         return;
       }
       state.phase = "idle";
@@ -515,7 +516,7 @@ export default {
     };
     if (left < 1500 && (busy || onScene || state.phase === "search")) keepAlive();
     if (timeUp && state.phase !== "leave" && (state.phase === "drive" || state.phase === "aim")) startLeaving(ctx);
-    if (timeUp && !busy && !onScene) { ctx.engine.stopEffect(ID); return; }
+    if (timeUp && !busy && !onScene) { ctx.engine.stopEffect(ctx); return; }
 
     if (state.phase === "idle") {
       if (!timeUp && left > MIN_START_LEFT_MS && ctx.elapsedMs >= state.nextAt && !out && !state.wreck) startSearch(ctx, p);
@@ -544,7 +545,7 @@ export default {
 
   stop(ctx) {
     const { game, state } = ctx;
-    ctx.engine.targets.withdraw(ID);
+    ctx.engine.targets.withdraw(ctx.key);
     endWreck(ctx);
     state.crash?.finish();
     state.flyby?.h.stop();

@@ -248,6 +248,7 @@ export default {
   id: ID,
   name: "Griefer trollface",
   duration: 45,
+  stack: "multi",            // triggered again while it runs: a second man, with his own timer (twice the attacks)
 
   start(ctx) {
     const { state, game } = ctx;
@@ -271,20 +272,20 @@ export default {
 
   tick(ctx, dtMs) {
     const { bridge, game, state } = ctx;
-    if (state.phase === "none") { ctx.engine.stopEffect(ID); return; }
+    if (state.phase === "none") { ctx.engine.stopEffect(ctx); return; }
     if (!game.isRacing()) return;
     const p = playerPose(ctx);
     const out = bridge.get(game.player("isCarOut")) === true;
 
     if (state.phase === "loading") {
-      if (loading.error) { ctx.log?.("assault assets: " + loading.error.message); ctx.engine.stopEffect(ID); return; }
+      if (loading.error) { ctx.log?.("assault assets: " + loading.error.message); ctx.engine.stopEffect(ctx); return; }
       if (!loading.head || !loading.rpg) return;
       const gy = bridge.call(game.client("m_Terrain.GetHeightInfo"), [p.x, p.z]);
       state.gy = typeof gy === "number" ? gy : 0;
       state.gm = new Gunman(ctx, loading.head, loading.rpg, (x, z) => heightAt(ctx, x, z));
       if (!state.gm.ok || !spawnFx(ctx, ["rocketFlame", "blast"])) {
         ctx.log?.("assault meshes failed: " + game.getPhysics("lastError"));
-        ctx.engine.stopEffect(ID);
+        ctx.engine.stopEffect(ctx);
         return;
       }
       state.phase = "idle";

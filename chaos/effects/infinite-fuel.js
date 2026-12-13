@@ -11,6 +11,7 @@ export default {
   id: "infinite_fuel",
   name: "Infinite Fuel",
   duration: 10,
+  stack: "extend",           // triggered again while it runs: the time is added
 
   start(ctx) {
     fill(ctx);

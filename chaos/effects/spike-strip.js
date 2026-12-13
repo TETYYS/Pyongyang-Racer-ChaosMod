@@ -334,6 +334,7 @@ export default {
   id: ID,
   name: "Spike Strip",
   duration: 40,
+  stack: "multi",            // triggered again while it runs: a second man, with his own timer (twice the strips)
 
   start(ctx) {
     const { bridge, state, game } = ctx;
@@ -355,19 +356,19 @@ export default {
 
   tick(ctx, dtMs) {
     const { bridge, game, state } = ctx;
-    if (state.phase === "none") { ctx.engine.stopEffect(ID); return; }
+    if (state.phase === "none") { ctx.engine.stopEffect(ctx); return; }
     if (!game.isRacing()) return;
     const p = playerPose(ctx);
     const out = bridge.get(game.player("isCarOut")) === true;
 
     if (state.phase === "loading") {
-      if (loading.error) { ctx.log?.("spike strip assets: " + loading.error.message); ctx.engine.stopEffect(ID); return; }
+      if (loading.error) { ctx.log?.("spike strip assets: " + loading.error.message); ctx.engine.stopEffect(ctx); return; }
       if (!loading.head) return;
       heightAt(ctx, p.x, p.z);
       state.man = new StripMan(ctx, loading.head, (x, z) => heightAt(ctx, x, z));
       if (!state.man.ok || !spawnMeshes(ctx)) {
         ctx.log?.("spike strip meshes failed: " + game.getPhysics("lastError"));
-        ctx.engine.stopEffect(ID);
+        ctx.engine.stopEffect(ctx);
         return;
       }
       state.phase = "idle";
@@ -379,7 +380,9 @@ export default {
     // driving over the strip (not while the game is putting the car back, and a jump of the car is a reset, not a crossing)
     const last = state.last;
     state.last = { x: p.x, z: p.z };
-    if (state.attack && !state.attack.hit && !out && last && Math.hypot(p.x - last.x, p.z - last.z) < TELEPORT && crossed(ctx, last, p)) puncture(ctx, p);
+    // (the tyres can only burst once: while another activation has them flat, a strip is driven over harmlessly)
+    const flatElsewhere = ctx.engine.instances(ID).some((c) => c !== ctx && c.state.flat);
+    if (state.attack && !state.attack.hit && !out && !flatElsewhere && last && Math.hypot(p.x - last.x, p.z - last.z) < TELEPORT && crossed(ctx, last, p)) puncture(ctx, p);
     if (state.flat) flatStep(ctx, dtMs, p, out);
 
     // an attack that has begun, and the flat tyres, are played to their end
