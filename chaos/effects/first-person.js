@@ -46,6 +46,11 @@ function hideCockpit() {
   cockpit = null;
 }
 
+/** Hides / shows the dashboard picture without removing it (the Grenade launcher's aiming camera is not in the cockpit). */
+export function setCockpitHidden(hidden) {
+  if (cockpit) cockpit.style.visibility = hidden ? "hidden" : "";
+}
+
 /** Eye position for the body the player is driving right now. */
 function seat(ctx) {
   const on = (id) => ctx.engine.active.some((a) => a.effect.id === id);

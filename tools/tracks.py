@@ -20,7 +20,10 @@ CLASS = "Tracks"
 BTN_W, BTN_H = 168, 62
 GO_LEFT, GO_TOP, GO_HEIGHT = 162.0, 252.0, 62.0
 ORANGE, ORANGE_DARK, WHITE = 0xFF8A00, 0xB85400, 0xFFFFFF
-MAP_SCALE = 2809.0       # game units per minimap pixel (hard-coded in RGameClient.decidePosInMap)
+EASY_SECS, MEDIUM_SECS, HARD_SECS = 30, 25, 20      # seconds between effects
+PICK_W, PICK_GAP = 100, 8                            # difficulty buttons; 3 of them take the width of the two course buttons
+PICK_LEFT = GO_LEFT - BTN_W - 14
+MAP_SCALE = 2809.0      # game units per minimap pixel (hard-coded in RGameClient.decidePosInMap)
 LABEL = "Nürburgring"
 
 
@@ -41,6 +44,9 @@ def build_class(b, pub_ns) -> StaticClass:
     dlg = C.slot("dlg", None)
     saved = C.slot("pyongyangInfo", None)
     button = C.slot("button", None)
+    track = C.slot("track", None)        # the course chosen, waiting for the difficulty
+    cycle = C.slot("cycle", None)        # seconds between effects of the chosen difficulty (read by chaos/engine.js)
+    serial = C.slot("serial", None)      # counts the choices, so the page notices a new one even if it is the same difficulty
 
     Common = Lex("common::RGameCommon")
     Game = Lex("RockRacer").GameCommon
@@ -62,14 +68,103 @@ def build_class(b, pub_ns) -> StaticClass:
         for k in INFO_KEYS:
             f.delete(dic[k])
 
-    # the original button: choose Pyongyang, then the game's own handler starts the race
-    f = C.static_method("pick1", ["e"])
-    f.do(Lex("chaosmod::Tracks").select(1))
+    Self = Lex("chaosmod::Tracks")
 
-    # the new button: choose the Nuerburgring and start the race the way StartDlg.PlayerMode does
-    f = C.static_method("pick2", ["e"])
-    f.do(Lex("chaosmod::Tracks").select(2))
+    # start(n): the difficulty is chosen (n = seconds between effects): remember it for the page (engine.js reads `cycle` and
+    # `serial` when a race starts), select the course and start the race the way StartDlg.PlayerMode does
+    f = C.static_method("start", ["n"])
+    n, = f.params
+    with f.if_(serial.eq(None)):
+        f.set(serial, 0)
+    f.set(cycle, n)
+    f.set(serial, serial + 1)
+    f.do(Self.select(track))
     f.do(Prop(Prop(dlg, "_info"), "parent").ToRace(None))
+
+    for name, secs in (("Easy", EASY_SECS), ("Medium", MEDIUM_SECS), ("Hard", HARD_SECS)):
+        f = C.static_method("pick" + name, ["e"])
+        f.do(Self.start(secs))
+
+    # showPicker(): "go now!" / the course button was pressed; the row of buttons gives way to the difficulty choice
+    f = C.static_method("showPicker", [])
+    mc = f.var("mc", Prop(dlg, "_mc"))
+    f.set(Prop(mc, "BTT_Racenow").visible, False)
+    f.set(button.visible, False)
+    box = f.var("box", New(Lex("flash.display::Sprite")))
+    f.set(box.name, "difficultyBox")
+    f.set(box.x, PICK_LEFT)
+    f.set(box.y, GO_TOP + (GO_HEIGHT - BTN_H) / 2)
+    head = f.var("head", New(Lex("flash.text::TextFormat"), ["Arial", 15, WHITE, True]))
+    f.set(head.align, "center")
+    ht = f.var("ht", New(Lex("flash.text::TextField")))
+    f.set(ht.defaultTextFormat, head)
+    f.set(ht.selectable, False)
+    f.set(ht.mouseEnabled, False)
+    f.set(ht.width, 3 * PICK_W + 2 * PICK_GAP)
+    f.set(ht.height, 22)
+    f.set(ht.y, -26)
+    f.set(ht.text, "Difficulty")
+    f.set(ht.filters, New(Lex("Array"), [New(Lex("flash.filters::GlowFilter"), [0x000000, 1, 3, 3, 6, 2])]))
+    f.do(box.addChild(ht))
+    for i, (name, secs, base, dark) in enumerate((("Easy", EASY_SECS, 0x35B04A, 0x1F6B2D),
+                                                   ("Medium", MEDIUM_SECS, ORANGE, ORANGE_DARK),
+                                                   ("Hard", HARD_SECS, 0xE03232, 0x8C1818))):
+        b = f.var("b" + name, New(Lex("flash.display::Sprite")))
+        g = f.var("g" + name, b.graphics)
+        f.do(g.beginFill(WHITE))
+        f.do(g.drawRoundRect(0, 0, PICK_W, BTN_H, 26, 26))
+        f.do(g.endFill())
+        f.do(g.beginFill(dark))
+        f.do(g.drawRoundRect(4, 4, PICK_W - 8, BTN_H - 8, 22, 22))
+        f.do(g.endFill())
+        f.do(g.beginFill(base))
+        f.do(g.drawRoundRect(5, 5, PICK_W - 10, BTN_H - 14, 20, 20))
+        f.do(g.endFill())
+        fm = f.var("fm" + name, New(Lex("flash.text::TextFormat"), ["Arial", 22, WHITE, True]))
+        f.set(fm.align, "center")
+        t = f.var("t" + name, New(Lex("flash.text::TextField")))
+        f.set(t.defaultTextFormat, fm)
+        f.set(t.selectable, False)
+        f.set(t.mouseEnabled, False)
+        f.set(t.width, PICK_W)
+        f.set(t.height, 30)
+        f.set(t.y, 8)
+        f.set(t.text, name)
+        f.set(t.filters, New(Lex("Array"), [New(Lex("flash.filters::GlowFilter"), [dark, 1, 3, 3, 8, 2])]))
+        f.do(b.addChild(t))
+        fm2 = f.var("fn" + name, New(Lex("flash.text::TextFormat"), ["Arial", 11, WHITE, True]))
+        f.set(fm2.align, "center")
+        t2 = f.var("s" + name, New(Lex("flash.text::TextField")))
+        f.set(t2.defaultTextFormat, fm2)
+        f.set(t2.selectable, False)
+        f.set(t2.mouseEnabled, False)
+        f.set(t2.width, PICK_W)
+        f.set(t2.height, 18)
+        f.set(t2.y, 38)
+        f.set(t2.text, "effect every %d s" % secs)
+        f.do(b.addChild(t2))
+        f.set(b.x, i * (PICK_W + PICK_GAP))
+        f.set(b.buttonMode, True)
+        f.set(b.useHandCursor, True)
+        f.set(b.mouseChildren, False)
+        f.do(b.addEventListener("click", getattr(Self, "pick" + name)))
+        f.do(b.addEventListener("rollOver", Self.over))
+        f.do(b.addEventListener("rollOut", Self.out))
+        f.do(box.addChild(b))
+    f.do(mc.addChild(box))
+
+    # the original button: choose Pyongyang; the race starts once the difficulty is chosen (the game's own click handler, which
+    # would start it right away, is stopped)
+    f = C.static_method("pick1", ["e"])
+    e, = f.params
+    f.do(e.stopImmediatePropagation())
+    f.set(track, 1)
+    f.do(Self.showPicker())
+
+    # the new button: choose the Nuerburgring
+    f = C.static_method("pick2", ["e"])
+    f.set(track, 2)
+    f.do(Self.showPicker())
 
     f = C.static_method("show", ["e"])
     f.set(button.visible, True)

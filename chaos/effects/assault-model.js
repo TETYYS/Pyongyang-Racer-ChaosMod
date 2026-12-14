@@ -37,7 +37,7 @@ export async function loadRpg(base = new URL("../assets/", import.meta.url)) {
 
 // -- the arms: two-bone IK ---------------------------------------------------------------------------------------------------
 /** Shoulder `S`, hand `T`: [S, elbow, hand]; the elbow bends towards `pole`. A hand out of reach is pulled to the arm's length. */
-function ik(S, T, a, b, pole) {
+export function ik(S, T, a, b, pole) {
   let d = sub(T, S), L = Math.hypot(d[0], d[1], d[2]);
   const reach = a + b - 0.5;
   if (L > reach) { d = d.map((v) => v * reach / L); L = reach; T = [S[0] + d[0], S[1] + d[1], S[2] + d[2]]; }
@@ -50,7 +50,7 @@ function ik(S, T, a, b, pole) {
 }
 
 /** Where a point of the launcher's frame ((up, forward) from the shoulder rest) is when the launcher is pitched up by `pitch`. */
-const rot = (u, f, pitch) => [f * Math.sin(pitch) + u * Math.cos(pitch), f * Math.cos(pitch) - u * Math.sin(pitch)];   // [up, forward]
+export const rot = (u, f, pitch) => [f * Math.sin(pitch) + u * Math.cos(pitch), f * Math.cos(pitch) - u * Math.sin(pitch)];   // [up, forward]
 
 function poseSet(rpg, headAspect) {
   const grips = rpg.grips.map(([u, z]) => [u, -z]);       // [up, forward] of the rear and the front grip, from the shoulder rest

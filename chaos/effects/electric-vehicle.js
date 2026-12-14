@@ -29,6 +29,8 @@
 //   the pickup the barrel's own +300 is cancelled: the tank is set to what it held just before, minus
 //   BARREL_ENERGY_LOSS (10%) of its capacity.
 //   The SUV's wheels are part of its mesh, so the lost wheel's faces are left out of the body until the car is repaired.
+// * HUD: the barrel picture on the fuel gauge is swapped for a lightning bolt (chaosmod.CarPhysics.setOilIcon, see game.setOilIcon),
+//   re-applied every ICON_MS since the game rebuilds the gauge now and then; the barrel comes back when the effect ends.
 // * Charging effect: while charging, flickering lightning bolts (a few flat-coloured props made at the start, moved and
 //   shown / hidden every ~70 ms) crackle around the car.
 
@@ -54,7 +56,8 @@ const OUTER_LEFT = 860;                       // beyond this (more left) is the 
 const POLE_LAT_RIGHT = -1560, POLE_LAT_LEFT = 1420;   // poles stand on the verges
 const EXTRA_DRAIN_PER_SECOND = 18;            // on top of the game's own 12/s while accelerating or braking
 const BARREL_ENERGY_LOSS = 0.10;              // share of the tank's capacity lost after a barrel crash
-const CHARGE_PER_SECOND = 150;                // fuel units per second (a barrel gives 300; the tank holds 1000)
+const ICON_MS = 250;                          // how often the HUD's lightning-bolt icon is re-applied (setOilIcon)
+const CHARGE_PER_SECOND = 150;               // fuel units per second (a barrel gives 300; the tank holds 1000)
 
 // The waypoint path is coarse (~13000 between waypoints, sharp turns are a single 60-70 degree vertex) and the road
 // cuts the corners, so near a turn a fixed offset from the path can land on the road. Each pole is checked against
@@ -527,12 +530,16 @@ export default {
     applyCar(ctx);
     if (!state.route) ctx.log?.("Chinese import: no track path, no poles");
     if (game.isRacing()) setWheels(game, false);
+    state.iconAcc = 0;
+    game.setOilIcon(true);
   },
 
   tick(ctx, dtMs) {
     const { bridge, game, state } = ctx;
     if (state.ownMat) uploadAtlas(ctx);
     applyCar(ctx);
+    state.iconAcc = (state.iconAcc ?? 0) + dtMs;
+    if (state.iconAcc >= ICON_MS) { state.iconAcc = 0; game.setOilIcon(true); }   // the HUD brings the barrel back when it rebuilds the gauge
     if (bridge.get(game.player("chaosPhys.bodyOn")) === true) setWheels(game, false);   // the LOD code shows them again now and then
     if (!game.isRacing()) { showBolts(ctx, false, dtMs); return; }
 
@@ -608,6 +615,7 @@ export default {
     state.crash?.finish();                 // ended mid-crash: put the car back, remove the loose wheels
     for (const n of state.bolts || []) game.dropProp(n);
     state.bolts = null;
+    game.setOilIcon(false);                // the barrel back on the HUD's fuel gauge
     setWheels(game, true);
     if (bridge.get(game.player("chaosPhys.bodyOn")) !== true) return;     // a new car, nothing to undo
     bridge.call(`${PHYS}::restoreBodyPlayer`, []);

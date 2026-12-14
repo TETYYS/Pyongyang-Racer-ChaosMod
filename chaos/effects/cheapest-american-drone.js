@@ -13,6 +13,7 @@
 //               has been put at the SIDE of the road, FAR enough (SIDE_DIST) and a little behind the car, so that the chase camera doesn't see
 //               it appear. The player (the stick man of the Monument effect, stick-man.js) climbs out on that side, walks over, climbs up
 //               the gun's hull and disappears into the turret.
+//      Skip     From the fly-by on, a "Skip cutscene [Space]" hint is shown; Space, Enter or a click on it jumps straight to 3 (skipCutscene()).
 //   3. gun      The full-screen interface until the drone is down (or lost: it flies off). The game's sound is off meanwhile and the
 //               interface plays its own ambience loop (chaos/assets/flak_background.wav).
 //   4. walk out He climbs out, walks back, gets in the car; the camera follows him and then eases back to the normal chase view.
@@ -331,6 +332,7 @@ function startGun(ctx) {
   state.phase = "gun";
   state.phaseMs = 0;
   emit(ctx, "gun");
+  hideSkipHint(ctx);
   muteGame(ctx);
   state.spaagHold = true;
   showSpaag(ctx, -1);                                                                            // (it is under the interface: ~5500 triangles cost ~17 ms a frame)
@@ -363,6 +365,7 @@ function finish(ctx) {
   if (state.phase === "done") return;
   state.phase = "done";
   cancelAnimationFrame(state.raf);
+  hideSkipHint(ctx);
   game.releaseFreeCamera();
   dropSpaag(ctx);
   unfreeze(ctx);
@@ -370,6 +373,71 @@ function finish(ctx) {
   if (!state.hit) ctx.engine.violations.report("drone", MISS_TEXT);
   emit(ctx, "back");
   ctx.engine.stopEffect(ID);
+}
+
+// -- skipping the cutscene -----------------------------------------------------------------------------------------------------------
+// From the fly-by on (time is frozen) the player can skip straight to the gun interface: Space or Enter, or a click / tap on the hint.
+// (Space comes through horn.claim: horn.js swallows it before any other listener sees it.)
+const SKIP_STYLE = `
+.drone-skip { position: absolute; left: 50%; bottom: 6%; transform: translateX(-50%); z-index: 8; display: flex; align-items: center; gap: .7em;
+  padding: .55em 1.1em; color: #fff; background: rgba(8, 10, 12, .72); border: 1px solid rgba(255,255,255,.55); border-radius: 2em; cursor: pointer;
+  user-select: none; font: 700 max(13px, 2cqw)/1 system-ui, sans-serif; letter-spacing: .03em; text-shadow: 0 1px 2px rgba(0,0,0,.8);
+  opacity: 0; animation: drone-skip-in .4s .3s ease-out forwards; }
+.drone-skip:hover { background: rgba(40, 44, 48, .85); border-color: #fff; }
+.drone-skip kbd { padding: .25em .6em; font: inherit; font-size: .85em; border-radius: .35em; background: #f4f4f4; color: #111; text-shadow: none; }
+.drone-skip svg { width: 1em; height: 1em; fill: currentColor; }
+@keyframes drone-skip-in { from { opacity: 0; transform: translateX(-50%) translateY(.6em); } to { opacity: 1; transform: translateX(-50%); } }`;
+
+const skippable = (ctx) => ctx.state.phase === "sky" || ctx.state.phase === "walkIn";
+
+function showSkipHint(ctx) {
+  const { state } = ctx;
+  if (state.skip || !skippable(ctx)) return;
+  const stage = document.getElementById("stage") || document.body;
+  const style = document.createElement("style");
+  style.textContent = SKIP_STYLE;
+  document.head.appendChild(style);
+  const el = document.createElement("div");
+  el.className = "drone-skip";
+  el.innerHTML = `<svg viewBox="0 0 16 16"><path d="M1 2l7 6-7 6zM8 2l7 6-7 6z"/></svg><span>Skip cutscene</span><kbd>Space</kbd>`;
+  el.addEventListener("pointerdown", (e) => e.stopPropagation());
+  el.addEventListener("click", (e) => { e.stopPropagation(); skipCutscene(ctx); });
+  stage.appendChild(el);
+  const onKey = (e) => {
+    if (e.code !== "Enter" && e.code !== "NumpadEnter") return;
+    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || (e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable]"))) return;
+    if (!skippable(ctx)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    skipCutscene(ctx);
+  };
+  window.addEventListener("keydown", onKey, true);
+  state.skip = { el, style, onKey };
+}
+
+function hideSkipHint(ctx) {
+  const s = ctx.state.skip;
+  if (!s) return;
+  window.removeEventListener("keydown", s.onKey, true);
+  s.el.remove();
+  s.style.remove();
+  ctx.state.skip = null;
+}
+
+/** Jumps from the fly-by or the walk to the gun straight into the interface. */
+function skipCutscene(ctx) {
+  const { game, state } = ctx;
+  if (!skippable(ctx)) return;
+  ctx.log?.(`cutscene skipped (${state.phase})`);
+  if (state.phase === "sky") {
+    if (state.dutyShown === true) game.hideGuide();
+    state.dutyShown = "gone";
+    dropPlane(ctx);
+    startWalkSequence(ctx);                    // (puts the Gepard and the man in place; the gun's walk-out needs both)
+    if (state.phase !== "walkIn") return;      // (it failed and the effect is over)
+  }
+  state.walker?.hide();
+  startGun(ctx);
 }
 
 function dropSpaag(ctx) {
@@ -529,7 +597,10 @@ function begin(ctx) {
   state.spot = spot;
   if (!freeze(ctx)) { state.phase = "none"; return; }
   state.gy = spot.carY;
-  state.claim = () => state.phase !== "brake" && state.phase !== "load";
+  state.claim = () => {
+    if (skippable(ctx)) { skipCutscene(ctx); return true; }       // Space skips the cutscene
+    return state.phase !== "brake" && state.phase !== "load";
+  };
   horn.claim = state.claim;
   state.chase = chasePose(ctx);
   state.camPos = { ...state.chase.pos };
@@ -543,6 +614,7 @@ function begin(ctx) {
   } else {
     startWalkSequence(ctx);
   }
+  showSkipHint(ctx);
 }
 
 /** Gepard and stick man appear (out of the chase camera's view) and the man gets out of the car. */
@@ -575,7 +647,7 @@ export default {
   id: ID,
   name: "Flying american junk",
   duration: DURATION_S,
-  exclusive: "cutscene",     // never together with the Monument or NOS Nitro: queued (engine.js)
+  exclusive: "cutscene",     // never together with the Monument: queued (engine.js)
 
   start(ctx) {
     const { state, game, bridge } = ctx;
@@ -583,7 +655,7 @@ export default {
       phase: "load", phaseMs: 0, brakeMs: 0, last: 0, raf: 0, spaag: null, walker: null, spot: null, p: null, route: null, ui: null,
       spaagMeshes: null, spaagShown: -1, spaagHold: false, view: null,
       paused: false, volume: null, claim: null, freezeAt: 0, brakeAt: 0, engageMs: 0, clockFixed: false, hit: false, los: null, gy: 0, errors: 0,
-      sky: null, chase: null, warnMs: 0, dutyShown: false,
+      sky: null, chase: null, warnMs: 0, dutyShown: false, skip: null,
     });
     ensureAssets();
     loadLos(bridge.num("common.RGameCommon::g_TrackID", 1)).then((l) => { state.los = l || null; });
@@ -633,6 +705,7 @@ export default {
     ui?.destroy();
     state.ui = null;
     if (horn.claim === state.claim) horn.claim = null;
+    hideSkipHint(ctx);
     if (state.phase === "warn" || (state.phase === "sky" && state.dutyShown === true)) game.hideGuide();   // (a message is up)
     dropPlane(ctx);
     if (state.phase !== "done" && state.phase !== "load" && state.phase !== "brake" && state.phase !== "none") game.releaseFreeCamera();

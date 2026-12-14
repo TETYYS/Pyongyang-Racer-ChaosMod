@@ -106,6 +106,16 @@ export class ChaosUI {
       });
     }
     this._syncModeUi();
+    // settings changed by the engine itself (the intro's difficulty choice sets cycleSeconds): show them in the boxes
+    this.engine.addEventListener("settings", (e) => {
+      for (const input of this.panel.querySelectorAll("[data-setting]")) {
+        if (input === document.activeElement) continue;
+        const v = e.detail[input.dataset.setting];
+        if (input.type === "checkbox") input.checked = !!v;
+        else if (input.type === "radio") input.checked = String(v) === input.value;
+        else input.value = v ?? "";
+      }
+    });
   }
 
   _onSettingChanged(key) {

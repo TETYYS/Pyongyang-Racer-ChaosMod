@@ -153,6 +153,7 @@ export class ChaosEngine extends EventTarget {
       known = true;
     } catch (e) { /* game not ready */ }
     if (known && this.racing && !racing) this._resetForRaceEnd();
+    if (known && racing && !this.racing) this._applyDifficulty();
     if (racing !== this.racing || gamePaused !== this.gamePaused) {
       this.racing = racing;
       this.gamePaused = gamePaused;
@@ -180,6 +181,18 @@ export class ChaosEngine extends EventTarget {
       this._lastEmit = now;
       this.dispatchEvent(new CustomEvent("state", { detail: this.snapshot() }));
     }
+  }
+
+  // The intro's difficulty choice (tools/tracks.py): `cycle` is the seconds between effects, `serial` counts the choices. A new
+  // choice replaces the "Seconds between effects" setting; until one is made the setting is left alone.
+  _applyDifficulty() {
+    try {
+      const serial = this.bridge.num("chaosmod.Tracks::serial", 0);
+      if (serial === this._difficultySerial) return;
+      this._difficultySerial = serial;
+      const secs = this.bridge.num("chaosmod.Tracks::cycle", 0);
+      if (secs > 0) this.updateSettings({ cycleSeconds: secs });
+    } catch (e) { /* game not ready */ }
   }
 
   // The race is over (finished, failed, aborted or quit): every running effect is stopped, so nothing carries

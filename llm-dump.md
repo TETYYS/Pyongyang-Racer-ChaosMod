@@ -308,22 +308,25 @@ chaos.game.addTimePenalty(5)
 
 ## Military Checkpoint
 
-`chaos/effects/military-checkpoint.js` (60 s, it ends itself once you are 6000 units past it): one checkpoint is set
-up 17000-21000 units ahead along the track's waypoint path (so it works round bends). Four rows of grey concrete
-barriers cross the road, each with a 760-wide opening, and the openings alternate between a little right and a little
-left of the road's middle (`GAP_CENTERS`): a slalom. A police van stands on the right-hand verge between the first two
-rows.
+`chaos/effects/military-checkpoint.js` (60 s, it ends itself once you are 6000 units past it and the men are done): one
+checkpoint is set up 17000-21000 units ahead along the track's waypoint path (so it works round bends). Four rows of grey
+concrete barriers cross the road, each with a 760-wide opening, and the openings alternate between a little right and a
+little left of the road's middle (`GAP_CENTERS`): a slalom. A police van (flashing lights, no siren; `police-van-prop.js`)
+stands on the right-hand verge between the first two rows.
 
-- **Full speed gets through.** Driving straight on hits a barrier in every row, so it takes steering at top speed
-  (the car turns at roughly 0.5 rad/s; `ROW_SPACING` 4600 = 1.3 s per swing). A scripted driver passes it.
-- **Anything else gets your documents checked.** The speed is checked at a stop line 900 units before the first row
-  and 350 units before each later row: below 92% of the car's top speed (`m_MaxVel`, so it follows Hyper Speed) means
-  "stopped". Hitting a barrier also counts (the car's path since the last frame is sampled against the barriers; the car is
-  put back where it was before the hit). The car is brought to a halt for 4.5-7.5 s while the game's own policewoman
-  pop-up (`RGuideWindow`, the one it shows before turns) says why you were stopped; then the barriers are taken away and
-  the road is free. That pop-up is the effect's only message (`chaos.game.showGuide(direction, text)` / `hideGuide()`). The engine fires a `checkpoint` event (`{ result: "checked" | "passed", reason }`).
-- Hit checks are skipped while the game is putting the car back on the track (`isCarOut`) and when the car jumps more than
-  1500 units in a frame (a reset must not count as driving through the barriers).
+- **The barriers are just an obstacle.** Nobody stops you and there is no cutscene. Driving into one puts the car back where it
+  was and holds it for `BUMP_HALT_MS` (the car's path since the last frame is sampled against the barriers). A car that already
+  touches a row (it was stopped there) can drive out of it. Hit checks are skipped while the game is putting the car back on the
+  track (`isCarOut`) and when the car jumps more than 1500 units in a frame.
+- **Three trollface men chase you.** When you come within `TRIGGER_DIST` (3500) of the van, three Griefer trollface men
+  (`troll-runner-model.js`: the gunman's white stick man and face, no RPG, 2/3 of the Monument man's size) get out of the van one
+  after the other (`EXIT_GAP_MS`) and run after you at 62/66/70% of the car's top speed (`m_MaxVel`, so it follows Hyper Speed).
+  At full speed they fall behind and give up at `GIVE_UP` (12000) away. The game moves them itself (`setMeshVelocity`), like the vans.
+- **Too slow = caught.** A man within `CATCH_DIST` of your car while you are slower than he is: the Traffic stop
+  (`forced-police-stop.js`, which exports `currency`, `payBribe` and its timings): the car is forced to a halt, the policewoman
+  pop-up says "Police! Pull over! Papers, please.", the men stand round the car, the bribe is taken from the tank and you are
+  let go; the men run back to the van. The engine fires `checkpoint` events (`{ result: "hit" | "chase" | "caught" | "gave_up" }`)
+  and the Traffic stop's `policestop` events.
 - The barriers are flat-coloured meshes (`spawnProp`). The van is a textured model: `chaos/assets/police-van.png` is the
   unwrapped model (POLIZEI on top, POLICE below; only the top half is used), `chaos/effects/police-van-model.js` cuts the
   side, roof, rear and windscreen out of it by pixel rectangles (`PIECE`) and builds the van's profile from them: low bonnet,
@@ -357,6 +360,10 @@ chaos.game.spawnTexProp(verts, uvs, [0, 1, 2], pix, 256, 128)   // textured mesh
   carriageway (offset below -880 or above +860, next to the road edge where the game puts you back on the track) the fuel
   goes up 150 per second (a barrel is +300, the tank holds 1000), on the usual oil gauge. Nothing is charged while the
   game is putting the car back on the track (`isCarOut`). The engine fires a `charging` event (`{ on }`).
+- **HUD icon:** the barrel picture beside the fuel gauge (an unnamed shape in `mc_InfoWnd`, bitmap 48) is hidden and a
+  lightning bolt (a drawn Sprite, `chaosBolt`, child of `mc_Oil`) takes its place: `chaosmod.CarPhysics.setOilIcon(on)`,
+  `chaos.game.setOilIcon(on)`. The game rebuilds the gauge now and then, so the effect re-applies it every 250 ms; the
+  barrel comes back when the effect ends.
 - **Energy use:** the game takes 12 fuel/s while the throttle or brake is held; the electric car takes `EXTRA_DRAIN_PER_SECOND`
   (18) more, about 30/s in all (measured). Not while charging.
 - **Fuel barrels crash the car:** the patched game counts collected barrels (`chaosmod.CarPhysics::oilPickups`, a hook on

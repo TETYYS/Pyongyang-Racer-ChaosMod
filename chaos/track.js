@@ -27,6 +27,7 @@ export function playerPose(ctx) {
   return {
     x: bridge.num(game.player("currState.loc.x"), 0),
     z: bridge.num(game.player("currState.loc.z"), 0),
+    y: bridge.num(game.player("currState.loc.y"), 0),
     hx: bridge.num(game.player("m_Direction.x"), 0),
     hz: bridge.num(game.player("m_Direction.z"), 1),
     vx: bridge.num(game.player("currState.vel.x"), 0),

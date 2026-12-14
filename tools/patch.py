@@ -28,6 +28,7 @@ three things:
    the fake progress bar (see tools/loadspeed.py).
 6. **Violations** - 6 instead of 3 collision pop-ups end the game (tools/violations.py).
 7. **Turn notices** - the policewoman's notices come from the waypoints' curve info, not from waypoint numbers (tools/guides.py).
+8. **Memory** - no interactive 3D viewport (it kept every race's scene alive) and a compact height grid (tools/memory.py).
 """
 import os
 import sys
@@ -37,6 +38,7 @@ import carphysics  # noqa: E402
 import endscreen  # noqa: E402
 import guides  # noqa: E402
 import loadspeed  # noqa: E402
+import memory  # noqa: E402
 import tracks  # noqa: E402
 import violations  # noqa: E402
 from swfabc import (  # noqa: E402
@@ -464,6 +466,7 @@ def main():
     violations.hook_game(abc, print)
     guides.hook_game(abc, print)
     endscreen.hook_game(abc, print)
+    memory.hook_game(abc, print)
     violations.patch_swf(swf, print)
     endscreen.patch_swf(swf, print)
     game_tag.data = Swf.make_doabc(name, abc.encode(), flags).data

@@ -24,6 +24,7 @@ import ambush from "./ambush.js";
 import nosNitro from "./nos-nitro.js";
 import cheapestAmericanDrone from "./cheapest-american-drone.js";
 import trollMine from "./troll-mine.js";
+import grenadeLauncher from "./grenade-launcher.js";
 
 export default [
   fuelLeak,
@@ -48,4 +49,5 @@ export default [
   nosNitro,
   cheapestAmericanDrone,
   trollMine,
+  grenadeLauncher,
 ];

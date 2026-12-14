@@ -1,0 +1,595 @@
+diff --git a/core/src/avm2/events.rs b/core/src/avm2/events.rs
+index 050f0eb..1efa11b 100644
+--- a/core/src/avm2/events.rs
++++ b/core/src/avm2/events.rs
+@@ -8,7 +8,8 @@ use crate::avm2::object::{EventObject, FunctionObject, Object, TObject as _};
+ use crate::display_object::TDisplayObject;
+ use crate::string::AvmString;
+ use fnv::FnvHashMap;
+-use gc_arena::Collect;
++use gc_arena::collect::Trace;
++use gc_arena::{Collect, Finalization, Gc};
+ use std::collections::BTreeMap;
+ use std::hash::{Hash, Hasher};
+ 
+@@ -220,8 +221,10 @@ impl<'gc> DispatchList<'gc> {
+         priority: i32,
+         handler: FunctionObject<'gc>,
+         use_capture: bool,
++        use_weak_reference: bool,
+     ) {
+-        let new_handler = EventHandler::new(handler, use_capture);
++        let mut new_handler = EventHandler::new(handler, use_capture);
++        new_handler.weak = use_weak_reference;
+ 
+         if let Some(event_sheaf) = self.get_event(event) {
+             for other_set in event_sheaf.values() {
+@@ -254,6 +257,20 @@ impl<'gc> DispatchList<'gc> {
+         }
+     }
+ 
++    /// During finalization (the arena fully marked): removes the weakly referenced handlers whose function is about to be
++    /// collected. Returns how many.
++    pub fn remove_dead_weak_handlers(&mut self, fc: &Finalization<'gc>) -> usize {
++        let mut removed = 0;
++        for sheaf in self.0.values_mut() {
++            for set in sheaf.values_mut() {
++                let before = set.len();
++                set.retain(|h| !(h.weak && Gc::is_dead(fc, h.handler.0)));
++                removed += before - set.len();
++            }
++        }
++        removed
++    }
++
+     /// Determine if there are any event listeners in this dispatch list.
+     pub fn has_event_listener(&self, event: AvmString<'gc>) -> bool {
+         if let Some(event_sheaf) = self.get_event(event) {
+@@ -296,8 +313,7 @@ impl Default for DispatchList<'_> {
+ }
+ 
+ /// A single instance of an event handler.
+-#[derive(Clone, Collect)]
+-#[collect(no_drop)]
++#[derive(Clone)]
+ struct EventHandler<'gc> {
+     /// The event handler to call.
+     handler: FunctionObject<'gc>,
+@@ -306,6 +322,22 @@ struct EventHandler<'gc> {
+     /// (when `true`), or if it should only be called for bubbling and
+     /// at-target events (when `false`).
+     use_capture: bool,
++
++    /// `addEventListener(..., useWeakReference = true)`: the handler is traced weakly, so the listener doesn't keep it (or
++    /// whatever it is bound to) alive; once it is about to be collected, `remove_dead_weak_handlers` takes it out of the list.
++    weak: bool,
++}
++
++// SAFETY: a weak handler is traced as a weak pointer, and every dispatch list holding one is registered with
++// `Avm2::register_weak_listener_list`, so dead weak handlers are removed before they are freed.
++unsafe impl<'gc> Collect<'gc> for EventHandler<'gc> {
++    fn trace<C: Trace<'gc>>(&self, cc: &mut C) {
++        if self.weak {
++            cc.trace(&Gc::downgrade(self.handler.0));
++        } else {
++            cc.trace(&self.handler);
++        }
++    }
+ }
+ 
+ impl<'gc> EventHandler<'gc> {
+@@ -313,6 +345,7 @@ impl<'gc> EventHandler<'gc> {
+         Self {
+             handler,
+             use_capture,
++            weak: false,
+         }
+     }
+ }
+diff --git a/core/src/avm2/globals/flash/events/event_dispatcher.rs b/core/src/avm2/globals/flash/events/event_dispatcher.rs
+index 3e059ca..0faec9b 100644
+--- a/core/src/avm2/globals/flash/events/event_dispatcher.rs
++++ b/core/src/avm2/globals/flash/events/event_dispatcher.rs
+@@ -37,12 +37,20 @@ pub fn add_event_listener<'gc>(
+     let listener = args.get_function(activation, 1, "listener")?;
+     let use_capture = args.get_bool(2);
+     let priority = args.get_i32(3);
++    let use_weak_reference = args.get_bool(4);
+ 
+-    //TODO: If we ever get weak GC references, we should respect `useWeakReference`.
+     dispatch_list
+         .as_dispatch_mut(activation.gc())
+         .expect("Internal properties should have what I put in them")
+-        .add_event_listener(event_type, priority, listener, use_capture);
++        .add_event_listener(event_type, priority, listener, use_capture, use_weak_reference);
++
++    if use_weak_reference
++        && let Some(weak) = dispatch_list
++            .as_dispatch_object()
++            .and_then(|list| list.first_weak_handler())
++    {
++        activation.avm2().register_weak_listener_list(weak);
++    }
+ 
+     Avm2::register_broadcast_listener(activation.context, this, event_type);
+ 
+diff --git a/core/src/avm2/globals/flash/utils/Dictionary.as b/core/src/avm2/globals/flash/utils/Dictionary.as
+index 3184bde..5c22f1b 100644
+--- a/core/src/avm2/globals/flash/utils/Dictionary.as
++++ b/core/src/avm2/globals/flash/utils/Dictionary.as
+@@ -1,6 +1,4 @@
+ package flash.utils {
+-    import __ruffle__.stub_constructor;
+-
+     [Ruffle(InstanceAllocator)]
+     public dynamic class Dictionary {
+         prototype.toJSON = function(r:String):* {
+@@ -10,8 +8,12 @@ package flash.utils {
+ 
+         public function Dictionary(weakKeys:Boolean = false) {
+             if (weakKeys) {
+-                stub_constructor("flash.utils.Dictionary", "with weak keys");
++                this.setWeakKeys();
+             }
+         }
++
++        // Object keys are then held weakly: an object that is only reachable as a key of this dictionary is collected and its entry
++        // goes away (see `DictionaryObject::set_weak_keys`).
++        private native function setWeakKeys():void;
+     }
+ }
+diff --git a/core/src/avm2/globals/flash/utils/dictionary.rs b/core/src/avm2/globals/flash/utils/dictionary.rs
+index 644bc35..dc375a1 100644
+--- a/core/src/avm2/globals/flash/utils/dictionary.rs
++++ b/core/src/avm2/globals/flash/utils/dictionary.rs
+@@ -1 +1,16 @@
+ pub use crate::avm2::object::dictionary_allocator;
++
++use crate::avm2::{Activation, Error, Value};
++
++/// Implements the private `Dictionary.setWeakKeys`, called by `new Dictionary(true)`.
++pub fn set_weak_keys<'gc>(
++    activation: &mut Activation<'_, 'gc>,
++    this: Value<'gc>,
++    _args: &[Value<'gc>],
++) -> Result<Value<'gc>, Error<'gc>> {
++    if let Some(dict) = this.as_object().and_then(|o| o.as_dictionary_object()) {
++        dict.set_weak_keys(activation);
++    }
++
++    Ok(Value::Undefined)
++}
+diff --git a/core/src/avm2/object/dictionary_object.rs b/core/src/avm2/object/dictionary_object.rs
+index 095b4c0..b6a3897 100644
+--- a/core/src/avm2/object/dictionary_object.rs
++++ b/core/src/avm2/object/dictionary_object.rs
+@@ -8,8 +8,10 @@ use crate::avm2::object::{ClassObject, Object, TObject};
+ use crate::avm2::value::Value;
+ use crate::string::AvmString;
+ use core::fmt;
+-use gc_arena::{Collect, Gc, GcWeak, Mutation};
++use gc_arena::collect::Trace;
++use gc_arena::{Collect, Finalization, Gc, GcWeak, Mutation};
+ use ruffle_common::utils::HasPrefixField;
++use std::cell::Cell;
+ 
+ /// A class instance allocator that allocates Dictionary objects.
+ pub fn dictionary_allocator<'gc>(
+@@ -18,7 +20,14 @@ pub fn dictionary_allocator<'gc>(
+ ) -> Result<Object<'gc>, Error<'gc>> {
+     let base = ScriptObjectData::new(class);
+ 
+-    Ok(DictionaryObject(Gc::new(activation.gc(), DictionaryObjectData { base })).into())
++    Ok(DictionaryObject(Gc::new(
++        activation.gc(),
++        DictionaryObjectData {
++            base,
++            weak_keys: Cell::new(false),
++        },
++    ))
++    .into())
+ }
+ 
+ /// An object that allows associations between objects and values.
+@@ -42,15 +51,45 @@ impl fmt::Debug for DictionaryObject<'_> {
+     }
+ }
+ 
+-#[derive(Clone, Collect, HasPrefixField)]
+-#[collect(no_drop)]
++#[derive(Clone, HasPrefixField)]
+ #[repr(C, align(8))]
+ pub struct DictionaryObjectData<'gc> {
+     /// Base script object
+     base: ScriptObjectData<'gc>,
++
++    /// `new Dictionary(true)`: object keys are held weakly. They are traced as weak pointers, and the entries whose key is
++    /// about to be collected are removed at the end of marking (`Avm2::prune_weak_dictionaries`), before sweeping frees it.
++    /// Values stay strong, as in Flash Player (a value that refers to its own key keeps the key alive).
++    weak_keys: Cell<bool>,
++}
++
++// SAFETY: traces everything the derived impl would; with `weak_keys`, object keys are traced weakly, and every weak
++// dictionary is registered with `Avm2::register_weak_dictionary`, so its dead keys are removed before they are freed.
++unsafe impl<'gc> Collect<'gc> for DictionaryObjectData<'gc> {
++    fn trace<C: Trace<'gc>>(&self, cc: &mut C) {
++        if self.weak_keys.get() {
++            self.base.trace_with_weak_object_keys(cc);
++        } else {
++            cc.trace(&self.base);
++        }
++    }
+ }
+ 
+ impl<'gc> DictionaryObject<'gc> {
++    /// Makes this a dictionary with weak keys (`new Dictionary(true)`).
++    pub fn set_weak_keys(self, activation: &mut Activation<'_, 'gc>) {
++        if !self.0.weak_keys.get() {
++            self.0.weak_keys.set(true);
++            activation
++                .avm2()
++                .register_weak_dictionary(DictionaryObjectWeak(Gc::downgrade(self.0)));
++        }
++    }
++
++    /// During finalization: removes the entries whose object key is dead. Returns how many.
++    pub fn remove_dead_keys(self, fc: &Finalization<'gc>) -> usize {
++        self.0.base.remove_dead_object_keys(fc)
++    }
+     /// Retrieve a value in the dictionary's object space.
+     pub fn get_property_by_object(self, name: Object<'gc>) -> Value<'gc> {
+         self.base()
+diff --git a/core/src/avm2/object/dispatch_object.rs b/core/src/avm2/object/dispatch_object.rs
+index 3cb0afa..ec446da 100644
+--- a/core/src/avm2/object/dispatch_object.rs
++++ b/core/src/avm2/object/dispatch_object.rs
+@@ -6,9 +6,9 @@ use crate::avm2::object::script_object::ScriptObjectData;
+ use crate::avm2::object::{Object, TObject};
+ use core::fmt;
+ use gc_arena::barrier::unlock;
+-use gc_arena::{Collect, Gc, GcWeak, Mutation, lock::RefLock};
++use gc_arena::{Collect, Finalization, Gc, GcWeak, Mutation, lock::RefLock};
+ use ruffle_common::utils::HasPrefixField;
+-use std::cell::RefMut;
++use std::cell::{Cell, RefMut};
+ 
+ /// Internal representation of dispatch lists as generated by `EventDispatcher`.
+ ///
+@@ -60,6 +60,10 @@ pub struct DispatchObjectData<'gc> {
+ 
+     /// The dispatch list this object holds.
+     dispatch: RefLock<DispatchList<'gc>>,
++
++    /// Whether the list has been registered for pruning of dead weak handlers (`Avm2::register_weak_listener_list`).
++    #[collect(require_static)]
++    weak_registered: Cell<bool>,
+ }
+ 
+ impl<'gc> DispatchObject<'gc> {
+@@ -72,6 +76,7 @@ impl<'gc> DispatchObject<'gc> {
+             DispatchObjectData {
+                 base,
+                 dispatch: RefLock::new(DispatchList::new()),
++                weak_registered: Cell::new(false),
+             },
+         ))
+         .into()
+@@ -80,6 +85,25 @@ impl<'gc> DispatchObject<'gc> {
+     pub fn dispatch_mut(self, mc: &Mutation<'gc>) -> RefMut<'gc, DispatchList<'gc>> {
+         unlock!(Gc::write(mc, self.0), DispatchObjectData, dispatch).borrow_mut()
+     }
++
++    /// Called when a weak handler is added: the first time, returns the weak pointer to register with
++    /// `Avm2::register_weak_listener_list`.
++    pub fn first_weak_handler(self) -> Option<DispatchObjectWeak<'gc>> {
++        if self.0.weak_registered.replace(true) {
++            None
++        } else {
++            Some(DispatchObjectWeak(Gc::downgrade(self.0)))
++        }
++    }
++
++    /// During finalization: removes the weak handlers whose function is about to be collected. Returns how many.
++    pub fn remove_dead_weak_handlers(self, fc: &Finalization<'gc>) -> usize {
++        // SAFETY: only removes handlers, so no new `Gc` pointer is adopted and no write barrier is needed (a barrier here
++        // would put the arena back into marking).
++        unsafe { self.0.dispatch.as_ref_cell() }
++            .borrow_mut()
++            .remove_dead_weak_handlers(fc)
++    }
+ }
+ 
+ impl<'gc> TObject<'gc> for DispatchObject<'gc> {
+diff --git a/core/src/avm2/object/loaderinfo_object.rs b/core/src/avm2/object/loaderinfo_object.rs
+index 0169a79..b87fe29 100644
+--- a/core/src/avm2/object/loaderinfo_object.rs
++++ b/core/src/avm2/object/loaderinfo_object.rs
+@@ -248,6 +248,11 @@ impl<'gc> LoaderInfoObject<'gc> {
+         self.0.expose_content.get()
+     }
+ 
++    /// Whether the 'complete' event has been fired for the current load.
++    pub fn complete_event_fired(self) -> bool {
++        self.0.complete_event_fired.get()
++    }
++
+     /// Makes the 'content' visible to ActionScript.
+     /// This is used by certain special loaders (the stage and root movie),
+     /// which expose the loaded content before the 'init' event is fired.
+diff --git a/core/src/avm2/object/script_object.rs b/core/src/avm2/object/script_object.rs
+index 8e8934e..c1ee377 100644
+--- a/core/src/avm2/object/script_object.rs
++++ b/core/src/avm2/object/script_object.rs
+@@ -11,8 +11,9 @@ use crate::avm2::{Error, Multiname, QName};
+ use crate::context::UpdateContext;
+ use crate::string::AvmString;
+ use gc_arena::barrier::{field, unlock};
++use gc_arena::collect::Trace;
+ use gc_arena::{
+-    Collect, DynamicRoot, Gc, GcWeak, Mutation, Rootable,
++    Collect, DynamicRoot, Finalization, Gc, GcWeak, Mutation, Rootable,
+     lock::{Lock, RefLock},
+ };
+ use std::cell::{Ref, RefMut};
+@@ -130,6 +131,48 @@ impl<'gc> ScriptObject<'gc> {
+ }
+ 
+ impl<'gc> ScriptObjectData<'gc> {
++    /// Traces this object exactly like the derived `Collect` impl, except that the *object* keys of its dynamic properties
++    /// are traced weakly (a `Dictionary` with weak keys). Keep the field list in step with the struct.
++    pub fn trace_with_weak_object_keys<C: Trace<'gc>>(&self, cc: &mut C) {
++        {
++            let values = self.values.borrow();
++            for (key, prop) in values.iter() {
++                match key {
++                    DynamicKey::Object(o) => cc.trace(&o.downgrade()),
++                    other => cc.trace(other),
++                }
++                cc.trace(&prop.value);
++            }
++        }
++        cc.trace(&self.slots);
++        cc.trace(&self.bound_methods);
++        cc.trace(&self.proto);
++        cc.trace(&self.instance_class);
++        cc.trace(&self.vtable);
++    }
++
++    /// During finalization (the arena fully marked): removes the dynamic properties whose object key is dead, before the
++    /// sweep frees the key. Returns how many were removed.
++    pub fn remove_dead_object_keys(&self, fc: &Finalization<'gc>) -> usize {
++        let dead: Vec<DynamicKey<'gc>> = self
++            .values
++            .borrow()
++            .keys()
++            .filter(|k| matches!(k, DynamicKey::Object(o) if o.downgrade().is_dead(fc)))
++            .copied()
++            .collect();
++        if dead.is_empty() {
++            return 0;
++        }
++        // SAFETY: only removes entries, so no new `Gc` pointer is adopted and no write barrier is needed (a barrier here
++        // would put the arena back into marking).
++        let mut values = unsafe { self.values.as_ref_cell() }.borrow_mut();
++        for key in &dead {
++            values.remove(key);
++        }
++        dead.len()
++    }
++
+     /// Create new object data of a given class.
+     /// This is a low-level function used to implement things like object allocators.
+     pub fn new(instance_of: ClassObject<'gc>) -> Self {
+diff --git a/core/src/avm2/object.rs b/core/src/avm2/object.rs
+index 0689092..6cab842 100644
+--- a/core/src/avm2/object.rs
++++ b/core/src/avm2/object.rs
+@@ -957,6 +957,13 @@ macro_rules! define_weak_enum {
+                     $( Self::$variant(o) => $strong_enum::$variant($variant(o.0.upgrade(mc)?)).into(), )*
+                 }
+             }
++
++            /// During finalization: whether the object is about to be collected (not reachable other than weakly).
++            $vis fn is_dead(self, fc: &gc_arena::Finalization<'gc>) -> bool {
++                match self {
++                    $( Self::$variant(o) => o.0.is_dead(fc), )*
++                }
++            }
+         }
+ 
+         impl<'gc> $strong_enum<'gc> {
+diff --git a/core/src/avm2.rs b/core/src/avm2.rs
+index 8937f78..4f0cd0a 100644
+--- a/core/src/avm2.rs
++++ b/core/src/avm2.rs
+@@ -25,8 +25,8 @@ use crate::tag_utils::SwfMovie;
+ use crate::{PlayerMode, PlayerRuntime};
+ 
+ use fnv::FnvHashMap;
+-use gc_arena::lock::GcRefLock;
+-use gc_arena::{Collect, Gc, Mutation};
++use gc_arena::lock::{GcRefLock, RefLock};
++use gc_arena::{Collect, Finalization, Gc, Mutation};
+ use ruffle_wstr::WStr;
+ use std::sync::Arc;
+ use swf::DoAbc2Flag;
+@@ -103,7 +103,9 @@ pub use crate::avm2::qname::QName;
+ pub use crate::avm2::value::Value;
+ 
+ use self::api_version::ApiVersion;
+-use self::object::WeakObject;
++use self::object::{
++    DictionaryObject, DictionaryObjectWeak, DispatchObject, DispatchObjectWeak, WeakObject,
++};
+ use self::scope::Scope;
+ 
+ const BROADCAST_WHITELIST: [&[u8]; 4] =
+@@ -171,6 +173,14 @@ pub struct Avm2<'gc> {
+     /// currently present on the display list. This list keeps track of that.
+     broadcast_list: FnvHashMap<AvmString<'gc>, Vec<WeakObject<'gc>>>,
+ 
++    /// Every `Dictionary` created with weak keys (held weakly): the player prunes their dead keys at the end of each
++    /// collection's marking phase, see `prune_weak_dictionaries`.
++    weak_dictionaries: RefLock<Vec<DictionaryObjectWeak<'gc>>>,
++
++    /// Every event dispatch list that has had a weak listener (`useWeakReference`) added (held weakly): the player prunes
++    /// their dead weak handlers at the end of each collection's marking phase.
++    weak_listener_lists: RefLock<Vec<DispatchObjectWeak<'gc>>>,
++
+     alias_to_class_map: FnvHashMap<AvmString<'gc>, ClassObject<'gc>>,
+     class_to_alias_map: FnvHashMap<Class<'gc>, AvmString<'gc>>,
+ 
+@@ -227,6 +237,8 @@ impl<'gc> Avm2<'gc> {
+             native_custom_constructor_table: Default::default(),
+             native_fast_call_list: Default::default(),
+             broadcast_list: Default::default(),
++            weak_dictionaries: Default::default(),
++            weak_listener_lists: Default::default(),
+ 
+             alias_to_class_map: Default::default(),
+             class_to_alias_map: Default::default(),
+@@ -244,6 +256,59 @@ impl<'gc> Avm2<'gc> {
+         }
+     }
+ 
++    /// Remembers a `Dictionary` with weak keys, so `prune_weak_dictionaries` sees it.
++    pub fn register_weak_dictionary(&mut self, dict: DictionaryObjectWeak<'gc>) {
++        self.weak_dictionaries.get_mut().push(dict);
++    }
++
++    /// Remembers an event dispatch list with weak listeners, so `prune_weak_references` sees it.
++    pub fn register_weak_listener_list(&mut self, list: DispatchObjectWeak<'gc>) {
++        self.weak_listener_lists.get_mut().push(list);
++    }
++
++    /// Called with the arena fully marked (`MarkedArena::finalize`), before sweeping: weak-keyed Dictionaries and weak event
++    /// listeners let go of what is about to be collected. Nothing is added, so no write barrier is triggered and the arena
++    /// stays fully marked.
++    pub fn prune_weak_references(&self, fc: &Finalization<'gc>) {
++        self.prune_weak_dictionaries(fc);
++
++        let mut any_dead = false;
++        for list in self.weak_listener_lists.borrow().iter() {
++            if list.0.is_dead(fc) {
++                any_dead = true;
++            } else if let Some(data) = list.0.upgrade(fc) {
++                // (not dead = already marked reachable, so upgrading it changes nothing)
++                DispatchObject(data).remove_dead_weak_handlers(fc);
++            }
++        }
++        if any_dead {
++            // SAFETY: only removes weak pointers; no new `Gc` pointer is adopted.
++            unsafe { self.weak_listener_lists.as_ref_cell() }
++                .borrow_mut()
++                .retain(|list| !list.0.is_dead(fc));
++        }
++    }
++
++    /// Weak-keyed `Dictionary`s: see `prune_weak_references`. Every live one drops the entries whose key is about to be
++    /// collected, and dictionaries that are being collected themselves are forgotten.
++    fn prune_weak_dictionaries(&self, fc: &Finalization<'gc>) {
++        let mut any_dead = false;
++        for dict in self.weak_dictionaries.borrow().iter() {
++            if dict.0.is_dead(fc) {
++                any_dead = true;
++            } else if let Some(data) = dict.0.upgrade(fc) {
++                // (not dead = already marked reachable, so upgrading it changes nothing)
++                DictionaryObject(data).remove_dead_keys(fc);
++            }
++        }
++        if any_dead {
++            // SAFETY: only removes weak pointers; no new `Gc` pointer is adopted.
++            unsafe { self.weak_dictionaries.as_ref_cell() }
++                .borrow_mut()
++                .retain(|dict| !dict.0.is_dead(fc));
++        }
++    }
++
+     pub fn load_player_globals(context: &mut UpdateContext<'gc>) {
+         let globals = context.avm2.playerglobals_domain;
+         globals::load_playerglobal(context, globals);
+diff --git a/core/src/loader.rs b/core/src/loader.rs
+index 64cd9d8..5fe3768 100644
+--- a/core/src/loader.rs
++++ b/core/src/loader.rs
+@@ -480,6 +480,20 @@ impl<'gc> LoadManager<'gc> {
+         }
+         let handles: Vec<_> = context.load_manager.0.iter().map(|(h, _)| h).collect();
+         for handle in handles {
++            // An AVM2 load of an image (PNG, JPEG, GIF) fires its 'init' and 'complete' events in `movie_loader_complete` and
++            // has no movie clip whose first frame could fire them: once that has happened the loader is done. (Before, it was
++            // only ever removed through the movie clip check below, so every image a `Loader` loaded stayed in the load
++            // manager for good, together with its `LoaderInfo`, the loaded bitmap and everything its listeners refer to.)
++            if let Some(MovieLoader {
++                loader_status: LoaderStatus::Succeeded,
++                vm_data: MovieLoaderVMData::Avm2 { loader_info, .. },
++                ..
++            }) = context.load_manager.get_loader(handle)
++                && loader_info.complete_event_fired()
++            {
++                context.load_manager.remove_loader(handle);
++                continue;
++            }
+             if let Some(MovieLoader { target_clip, .. }) = context.load_manager.get_loader(handle)
+                 && let Some(movie) = target_clip.as_movie_clip()
+                 && movie.try_fire_loaderinfo_events(context)
+diff --git a/core/src/player.rs b/core/src/player.rs
+index b695117..fb2a215 100644
+--- a/core/src/player.rs
++++ b/core/src/player.rs
+@@ -60,7 +60,7 @@ use crate::vminterface::Instantiator;
+ use async_channel::Sender;
+ use enumset::EnumSet;
+ use gc_arena::lock::GcRefLock;
+-use gc_arena::{Collect, DynamicRootSet, Mutation, Rootable};
++use gc_arena::{Collect, DynamicRootSet, Finalization, Mutation, Rootable};
+ use ruffle_common::duration::FloatDuration;
+ use ruffle_macros::istr;
+ use ruffle_render::backend::{RenderBackend, ViewportDimensions, null::NullRenderer};
+@@ -89,6 +89,37 @@ struct GcRoot<'gc> {
+     data: GcRefLock<'gc, GcRootData<'gc>>,
+ }
+ 
++impl<'gc> GcRoot<'gc> {
++    /// End of marking, before sweeping: weak-keyed Dictionaries and weak event listeners let go of what is about to be
++    /// collected.
++    fn finalize(&self, fc: &Finalization<'gc>) {
++        self.data.borrow().avm2.prune_weak_references(fc);
++    }
++}
++
++/// Incremental garbage collection that finalizes every cycle (`GcRoot::finalize`) between marking and sweeping, paid for by
++/// the allocation debt, and never more than one cycle per call.
++///
++/// `Arena::collect_debt` / `Arena::finish_cycle` alone would go from marking straight to sweeping, freeing the dead keys of
++/// weak-keyed Dictionaries (and dead weak listeners) while they are still referred to, so they must not be used on this arena.
++fn collect_garbage(arena: &mut GcArena) {
++    use gc_arena::arena::CollectionPhase;
++    while let Some(marked) = arena.mark_debt() {
++        marked.finalize(|fc, root| root.finalize(fc));
++        // Finalization adopts no pointers, so the arena is normally still fully marked: start sweeping. (If a write
++        // barrier did put it back into marking, mark and finalize again.)
++        if arena.collection_phase() == CollectionPhase::Marked {
++            if let Some(marked) = arena.mark_debt() {
++                marked.start_sweeping();
++            }
++            break;
++        }
++    }
++    if arena.collection_phase() == CollectionPhase::Sweeping {
++        arena.cycle_debt();
++    }
++}
++
+ #[derive(Clone)]
+ pub struct StaticCallstack {
+     arena: RcWeak<RefCell<GcArena>>,
+@@ -2386,7 +2417,7 @@ impl Player {
+         self.update_mouse_state(EnumSet::empty(), false, &mut false);
+ 
+         // GC
+-        self.gc_arena.borrow_mut().collect_debt();
++        collect_garbage(&mut self.gc_arena.borrow_mut());
+ 
+         rval
+     }

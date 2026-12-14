@@ -39,6 +39,7 @@ All per-car state lives in a plain Object stored in the new RCar slot
 Tunables are static fields of chaosmod.CarPhysics, e.g. from the console:
     chaos.bridge.set("chaosmod.CarPhysics::enabled", false)
 """
+import math as _math
 from avm2dsl import Fn, GCall, Lex, Math, New, NewObject, Self, StaticClass, is_  # noqa: F401
 from swfabc import (MethodBody, MethodInfo, Multiname, Trait, MN_QNAME, NS_PACKAGE,
                     TRAIT_METHOD, TRAIT_SLOT, assemble)
@@ -67,6 +68,10 @@ TUNABLES = dict(
     # next one (it never builds up); both work while the game is paused (the frame rate then stays up, see preLoop). No dolly in first person.
     camDolly=0,
     camFov=1,
+    # one-shot kick (the NOS Nitro effect): set to a multiple of the player's base top speed, the next VelocityControl ends with that much
+    # speed added at LAUNCH_ANGLE (15) degrees above the horizon: forward along the nose and up. The setting is zeroed again when it has been applied. The car is then
+    # airborne (state.air) until it comes down: groundVel / postTick don't pull it back onto the ground meanwhile.
+    launch=0,
     # free camera (the "Flying american junk" effect, which follows the player on foot): after the game's own camera code the camera is put
     # at (camPX, camPY, camPZ) looking at (camLX, camLY, camLZ), whatever the car is doing. Works while the game is paused (the frame rate
     # stays up, see preLoop). Set `camFree` false and the chase camera carries on from wherever the camera was left.
@@ -156,6 +161,8 @@ TUNABLES = dict(
 )
 
 DEG = 0.017453292519943295
+LAUNCH_ANGLE = 15                    # degrees above the horizon the `launch` kick points (forward along the nose and up)
+LAUNCH_COS, LAUNCH_SIN = _math.cos(LAUNCH_ANGLE * DEG), _math.sin(LAUNCH_ANGLE * DEG)
 SLIDE_TERRAINS = (4, 6, 100, 101)   # Const.RTerrainType GRASS, SAND_ROAD, MUD_ROAD, MOUNT
 
 # RCar methods wrapped by the patch: name -> (pre hook, post hook).
@@ -216,10 +223,10 @@ def build_class(b, pub_ns) -> StaticClass:
     s = f.var("s", car.chaosPhys)
     with f.if_(s.eq(None)):
         f.set(s, NewObject())
-        for k in ("roll", "rollVel", "spin", "over", "rest", "locAdj", "renderLift", "camAdj", "fx", "J", "lat", "drift", "yawAdd", "tipLoad",
+        for k in ("roll", "rollVel", "spin", "over", "rest", "locAdj", "renderLift", "camAdj", "fx", "J", "lat", "drift", "yawAdd", "tipLoad", "saveMax",
                   "pvx", "pvz", "saveTurn", "saveAccel", "saveBoost"):
             f.set(getattr(s, k), 0)
-        for k in ("sliding", "bumpGrip", "locked", "lockedVC"):
+        for k in ("sliding", "bumpGrip", "locked", "lockedVC", "air"):
             f.set(getattr(s, k), False)
         base = f.var("base", car.m_MaxVel)
         with f.if_((base > 0).not_()):
@@ -262,6 +269,7 @@ def build_class(b, pub_ns) -> StaticClass:
         f.set(getattr(s, k), 0)
     f.set(s.sliding, False)
     f.set(s.bumpGrip, False)
+    f.set(s.air, False)
 
     # ---- postRestart(client): after the game's "Restart" button (RGameClient.RestartFunc) ----------------------------------------
     # RestartFunc only puts each car back on the grid (SetLoc, pose.y, vel = 0, no bonus / AI throttle). Everything else of the
@@ -343,8 +351,46 @@ def build_class(b, pub_ns) -> StaticClass:
         f.ret()
     gh = f.var("gh", GameCommon.GameClient.m_Terrain.GetHeightInfo(nx, nz))
     ny = f.var("ny", loc.y + v.y)
+    s = f.var("s", car.chaosPhys)
+    with f.if_(s.ne(None).and_(s.air)):              # launched (launchKick): flying until the move would end on the ground
+        with f.if_(ny > gh):
+            f.ret()
+        f.set(s.air, False)
+        with f.if_(s.saveMax > 0):                   # landed: the normal speed cap again
+            f.set(car.m_MaxVel, s.saveMax)
+            f.set(s.saveMax, 0)
     with f.if_((ny > gh).and_(ny < gh + 3000)):
         f.set(v.y, gh - loc.y)
+
+    # ---- launchKick(car): the one-shot kick of `launch` (see TUNABLES), LAUNCH_ANGLE degrees up from forward ------------------
+    # The game clamps the whole velocity vector (y included) to its speed cap (m_MaxVel + bonuses) in every VelocityControl, which would
+    # scale the kick away again (a car at top speed would only get a hop). So m_MaxVel is raised for as long as the car flies, and put
+    # back (s.saveMax) when it lands (groundVel) or is reset.
+    f = C.static_method("launchKick", ["car"])
+    car, = f.params
+    s = f.var("s", car.chaosPhys)
+    with f.if_(s.ne(None).and_(s.air.not_()).and_(s.saveMax > 0)):
+        f.set(car.m_MaxVel, s.saveMax)
+        f.set(s.saveMax, 0)
+    with f.if_((T["launch"] > 0).not_().or_(car.m_ObjType.ne(RObjectType.PLAYERCAR)).or_(car.isCarOut)):
+        f.ret()
+    with f.if_(s.eq(None)):
+        f.ret()
+    d = f.var("d", car.m_Direction)
+    n = f.var("n", Math.sqrt(d.x * d.x + d.z * d.z))
+    with f.if_((n > 0.000001).not_()):
+        f.ret()
+    sp = f.var("sp", T["launch"] * s.baseMaxVel)
+    v = f.var("v", car.currState.vel)
+    f.add(v.x, d.x / n * sp * LAUNCH_COS)
+    f.add(v.z, d.z / n * sp * LAUNCH_COS)
+    f.add(v.y, sp * LAUNCH_SIN)
+    with f.if_(s.saveMax.eq(0)):
+        f.set(s.saveMax, car.m_MaxVel)
+    f.set(car.m_MaxVel, Math.max(car.m_MaxVel, Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z) + 50))
+    f.set(s.air, True)
+    f.set(car.m_bFlying, True)
+    f.set(T["launch"], 0)
 
     f = C.static_method("postTick", ["car"])
     car, = f.params
@@ -353,7 +399,7 @@ def build_class(b, pub_ns) -> StaticClass:
         f.set(car.m_TurnFact, s.saveTurn)
         f.set(s.locked, False)
     # safety net for whatever groundVel could not foresee (a teleport, a kick): back onto the ground within 12 m
-    with f.if_(car.m_ObjType.eq(RObjectType.PLAYERCAR)):
+    with f.if_(car.m_ObjType.eq(RObjectType.PLAYERCAR).and_(s.ne(None).and_(s.air).not_())):
         gh = f.var("gh", GameCommon.GameClient.m_Terrain.GetHeightInfo(car.currState.loc.x, car.currState.loc.z))
         with f.if_((car.currState.loc.y > gh).and_(car.currState.loc.y < gh + 3000)):
             f.set(car.currState.loc.y, gh)
@@ -381,6 +427,7 @@ def build_class(b, pub_ns) -> StaticClass:
     f = C.static_method("postVelocity", ["car"])
     car, = f.params
     f.do(Self.gripVelocity(car))
+    f.do(Self.launchKick(car))
     f.do(Self.groundVel(car))
 
     f = C.static_method("gripVelocity", ["car"])
@@ -1496,7 +1543,57 @@ def build_class(b, pub_ns) -> StaticClass:
         f.set(Self.barrels, None)
     f.ret(True)
 
-    # ---- API for effects: traffic cars (Heavy Traffic) ----------------------------------------------
+    # ---- API for effects: setOilIcon(on) (Chinese import) ---------------------------------------------
+    # The HUD's fuel gauge (RGameClient.mc_InfoWnd.mc_Oil) has a picture of an oil barrel on its left: an unnamed shape (bitmap 48,
+    # 65 x 68 px at x 152 in mc_InfoWnd's frame 1). With on = true it is hidden and a lightning bolt (a Sprite drawn here, "chaosBolt")
+    # is put in its place, as a child of mc_Oil; with on = false the barrel is shown again and the bolt removed. Idempotent. The
+    # gauge is rebuilt with the HUD (a new race, or after the info pop-up has been shown), and then the barrel is back and the bolt gone,
+    # so the effect calls this again every now and then. Returns true if the HUD was there.
+    f = C.static_method("setOilIcon", ["on"], returns=True, fallback=False)
+    on, = f.params
+    mw = f.var("mw", GameCommon.GameClient.mc_InfoWnd)
+    with f.if_(mw.eq(None)):
+        f.ret(False)
+    oil = f.var("oil", mw.mc_Oil)
+    with f.if_(oil.eq(None)):
+        f.ret(False)
+    k = f.var("k", 0)
+    ch = f.var("ch", None)
+    bx = f.var("bx", 0)
+    while_n = f.var("n", mw.numChildren)
+    with f.while_(k < while_n):
+        f.set(ch, mw.getChildAt(k))
+        f.set(bx, ch.getBounds(mw).x - 152)
+        with f.if_((bx * bx < 25).and_(ch.width > 60).and_(ch.width < 70)):
+            f.set(ch.visible, on.not_())
+        f.add(k, 1)
+    bolt = f.var("bolt", oil.getChildByName("chaosBolt"))
+    with f.if_(on):
+        with f.if_(bolt.eq(None)):
+            f.set(bolt, New(Lex("flash.display::Sprite")))
+            f.set(bolt.name, "chaosBolt")
+            f.set(bolt.mouseEnabled, False)
+            g = f.var("g", bolt.graphics)
+            f.do(g.lineStyle(2, 0x3A2A00, 1))
+            f.do(g.beginFill(0xFFD21A))
+            pts = [(4, -26), (-12, 3), (-2, 3), (-6, 26), (12, -5), (2, -5), (10, -26)]
+            f.do(g.moveTo(*pts[0]))
+            for x, y in pts[1:] + pts[:1]:
+                f.do(g.lineTo(x, y))
+            f.do(g.endFill())
+            f.set(bolt.filters, New(Lex("Array"), [New(Lex("flash.filters::GlowFilter"), [0xFFF176, 1, 6, 6, 2, 2])]))
+            # where the barrel was, in mc_Oil's coordinates (the picture's centre is at 184.4, 19.4; mc_Oil is at 259.0, 25.6)
+            f.set(bolt.scaleX, 0.62)       # drawn 52 px tall; at 0.62 it stays within the HUD strip (the barrel's glow reaches higher than its body)
+            f.set(bolt.scaleY, 0.62)
+            f.set(bolt.x, -74.6)
+            f.set(bolt.y, -4.0)
+            f.do(oil.addChild(bolt))
+    with f.else_():
+        with f.if_(bolt.ne(None)):
+            f.do(oil.removeChild(bolt))
+    f.ret(True)
+
+    # ---- API for effects: traffic cars (Heavy Traffic)----------------------------------------------
     # makeTrafficMat(pix, w, h) turns a picture the page sends over (w*h pixels, row by row, 0xRRGGBB) into a
     # BitmapMaterial, once, and returns its number in `trafficMats` (or -1). The car atlases come from the page
     # (chaos/assets/traffic) rather than from the map's own materials: only Pyongyang's map has them.

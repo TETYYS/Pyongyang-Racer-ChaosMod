@@ -20,7 +20,7 @@ import { readPath, playerPose, locate } from "../track.js";
 import { clamp, approach, retarget, laneOffset, turnToward, drivePath as followPath, carBehind } from "../chase.js";
 import { ensureVanPixels, vanReady, createVan, placeVan, readVan, flashVan, dropVan } from "./police-van-prop.js";
 
-const GUIDE_WARNING = 3;                      // RGuideWindow.WRONG: the policewoman holding up a warning
+export const GUIDE_WARNING = 3;               // RGuideWindow.WRONG: the policewoman holding up a warning (the Military Checkpoint's runners use it too)
 const SPAWN_MIN = 9000, SPAWN_MAX = 11000;    // the van starts this far behind you (along the path)
 const RESPAWN_FAR = 26000;                    // lost it (you were put somewhere else): start again behind you
 const LANE = -660;                            // chase lane, sideways from the path (+ = left), see heavy-traffic.js
@@ -31,11 +31,11 @@ const NEAR = 3500;                            // closer than this the van aims a
 const PASS_OFFSET = 340;                      // sideways distance while overtaking (the cars are ~140 wide)
 const FINAL_GAP = 480;                        // the van stops this far ahead of you (centre to centre; the vans are ~410 long)
 const NEED_MIN = 550, NEED_MAX = 2500;        // how far ahead it must be before it cuts in
-const TAU_PLAYER = 0.2, TAU_POLICE = 0.15;    // s: how quickly the car / the van lose their speed
+export const TAU_PLAYER = 0.2; const TAU_POLICE = 0.15;    // s: how quickly the car / the van lose their speed
 const STOP_EXTRA_S = 0.12;                    // the game's throttle fights the braking a little: the car runs this much longer
-const HOLD_AFTER_MS = 700;                    // from then on your car is held at 0
+export const HOLD_AFTER_MS = 700;             // from then on your car is held at 0
 const SETTLE_SPEED = 700;                     // units/s the van creeps into its final spot with
-const PAY_AT_MS = 2300, RELEASE_MS = 4300;    // from the start of the stop
+export const PAY_AT_MS = 2300, RELEASE_MS = 4300;    // from the start of the stop
 const BRIBE_SHARE = 0.2;                      // of the tank's capacity
 const DEPART_MIN_SPEED = 4500, DEPART_ACCEL = 3600;
 const DEPART_DROP = 14000, DEPART_MAX_MS = 16000;
@@ -58,7 +58,7 @@ function spawnVan(ctx, p, dist) {
 }
 
 /** What the car runs on: the battery while Chinese import is on, otherwise oil. */
-function currency(ctx) {
+export function currency(ctx) {
   return ctx.engine.active.some((a) => a.effect.id === "electric_vehicle") ? "electricity" : "oil";
 }
 
@@ -71,7 +71,8 @@ function beginStop(ctx) {
   engine.dispatchEvent(new CustomEvent("policestop", { detail: { phase: "stopped", currency: state.stop.currency } }));
 }
 
-function payBribe(ctx) {
+/** Takes the bribe out of the tank; `ctx.state.stop` = { paid, currency, amount } (the Military Checkpoint's runners do the same). */
+export function payBribe(ctx) {
   const { engine, game, state } = ctx;
   const s = state.stop;
   s.paid = true;

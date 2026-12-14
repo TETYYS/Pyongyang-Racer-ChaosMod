@@ -4,12 +4,12 @@
 //   * Main view: a night-vision camera on the turret (10 degrees wide). The target is a black, slightly blurred silhouette of a Northrop
 //     Grumman X-47B flying wing (a real 3D shape, drawn through the camera) against a bright, grainy sky, with hills on the horizon and
 //     clouds to see the camera turn. Reticle, bearing ribbon, elevation ladder, range / reload read-outs.
-//   * Radar (bottom left): north up, rings every km, a sweep, the target's blip with its velocity tick and an icon that says whether the
-//     target is HIGHER (up arrow) or LOWER (down arrow) than where the camera is looking now (or about level, a bar), and the camera's
-//     field of view as a cone from the middle.
+//   * Radar (bottom left): north up, rings every km, a sweep, only 3 blips (the target and 2 other contacts), each one symbol that
+//     is also its height against where the camera is looking now: triangle up = HIGHER, triangle down = LOWER, diamond = about level;
+//     the target has a velocity tick. The camera's field of view is a cone from the middle.
 //   * The target flies in a straight line at a constant speed (random heading, speed and height): it starts at the edge of the radar, away from
 //     where the camera looks, passes the gun at 0.9-1.4 km and flies off the other side; if it is not down by then, the interface just closes (and the effect reports the miss).
-//   * Aim with the mouse (pointer lock after the first click; the arrow keys / WASD work too), fire with the left button, zoom with the wheel (1x-3x; the right button jumps between them): one 35 mm round
+//   * Aim with the mouse (pointer lock after the first click; the arrow keys / WASD work too), fire with the left button, zoom with the wheel (0.2x-3x, 1x = normal; the lock-on only works from there up; the right button jumps between 1x and 3x): one 35 mm round
 //     every COOLDOWN_MS at most (hold the button to keep firing). The rounds are real projectiles (muzzle speed, gravity, flight time):
 //     alternating barrels, a little spread, every round a tracer that stays visible as a bright streak. A round hits when it passes
 //     through the target's (generous: proximity fuze) volume. Each shot has a recoil: the picture kicks up, shakes and punches in a little.
@@ -34,26 +34,29 @@ const TRACER_EVERY = 1;          // every round is a tracer (drawn by drawShells
 const SPREAD = 0.0011;             // rad (1 sigma)
 const BARREL_X = 1.15, BARREL_Y = -0.3;   // the guns, sideways / up from the camera; they fire alternately
 const HIT_AXES = [10, 3.6, 7];     // m: half-width, half-height, half-length of the volume a round must pass through (the X-47B is 18.9 m wide, 11.6 m long; plus the fuze)
-const ZOOM_MAX = 3;                 // the view's minimum zoom is 1 (FOV_H); the player can zoom in to this (wheel, or the right button)
+const ZOOM_MIN = 0.2;               // the widest view (5x wider than FOV_H: about 47 degrees); zoom 1 = FOV_H = the "normal" zoom
+const ZOOM_MAX = 3;                 // the narrowest view (wheel; the right button jumps between normal and this)
+const ZOOM_NORMAL = 1;              // the lock-on and the radar contacts the camera "finds" only work at this zoom or more: zoomed out below it the camera only looks around
 const ZOOM_STEP = 1.35;              // per wheel notch
 const ZOOM_TAU_S = 0.14;            // the zoom moves to its target this fast (time constant)
 const TURN_GAIN = 0.65, TURN_FULL = 0.2;   // the turret's turning sound: loudness, and the turn rate (rad/s) at which it is at its loudest
-const SENS = 0.00042;              // rad per pixel of mouse movement
-const KEY_RATE = 0.5;              // rad/s with the arrow keys
+const SENS = 0.00016;              // rad per pixel of mouse movement at the normal zoom (was 0.00042: a 360 was under 8 screen widths of mouse travel)
+const KEY_RATE = 0.25;             // rad/s with the arrow keys at the normal zoom
 const PITCH_MIN = -4 * D2R, PITCH_MAX = 82 * D2R;
 const RADAR_RANGE = 6000;          // m at the edge of the radar
 const MAX_RANGE = 6300;            // the target is lost beyond this (it starts at the edge of the radar and leaves the same way)
 const TIME_LIMIT_S = 230;          // ... or after this long
 const PASS_MIN = 1100, PASS_MAX = 1800;    // m: how close it flies past the gun
 const SPEED_MIN = 70, SPEED_MAX = 95;     // m/s
-const DECOY_COUNT = 11;            // other radar contacts (birds, light aircraft, an airliner, lookalikes) the player has to tell from the drone
-const DECOY_LOOKALIKES = 3;        // ... of which this many fly like the drone, only a little smaller / fainter
+const DECOY_COUNT = 2;             // other radar contacts (so the scope shows 3 blips with the drone) the player has to tell from the drone
+const DECOY_LOOKALIKES = 1;        // ... of which this many fly like the drone, only a little smaller / fainter
 const BLIP_LIFE_S = 1.1;           // a contact is only shown this long after the sweep passed it (the sweep takes SWEEP_S), brightest at first
 const BLIP_TAU_S = 0.4;
 const REAL_BOOST = 1.35;           // the real drone's blip is this much brighter than the same fade (capped at full), so it holds full brightness a little longer
-const DECOY_DIM = 0.85;            // ... and the other contacts are dimmed by this
+const FOUND_FADE_S = 0.3;          // a contact the camera has looked at (so it is not the drone) fades out this fast and is gone for good
+const DECOY_DIM = 0.85;           // ... and the other contacts are dimmed by this
 const blipFade = (s) => (s >= BLIP_LIFE_S ? 0 : Math.exp(-s / BLIP_TAU_S) * (1 - s / BLIP_LIFE_S));
-const CLUTTER_COUNT = 70;         // radar noise specks
+const CLUTTER_COUNT = 0;          // radar noise specks (none: the scope is kept clean)
 const SWEEP_S = 2.4;               // radar revolution
 const RECOIL_ANGLE = 0.0164;       // rad the picture is kicked, at most, in a random direction every shot
 const RECOIL_DECAY_S = 0.2;
@@ -153,8 +156,8 @@ export class SpaagInterface {
     this.lockFailed = false;
     this.hintMs = 7000;
     this.glitch = 0;
-    this.zoom = 1;                 // the zoom now (1 .. ZOOM_MAX) and where it is going
-    this.zoomTo = 1;
+    this.zoom = ZOOM_MIN;          // the zoom now (ZOOM_MIN .. ZOOM_MAX) and where it is going: it starts at the widest view
+    this.zoomTo = ZOOM_MIN;
     this.zoomSoundAt = 0;
     this.turnGain = 0;
     this.lastAim = null;
@@ -231,7 +234,7 @@ export class SpaagInterface {
   onMouseDown(e) {
     if (e.button === 2) {                                  // the right button: all the way in / all the way out
       e.preventDefault();
-      if (this.phase === "live") this.setZoom(this.zoomTo > 1.5 ? 1 : ZOOM_MAX);
+      if (this.phase === "live") this.setZoom(this.zoomTo > 1.5 || this.zoomTo < ZOOM_NORMAL ? ZOOM_NORMAL : ZOOM_MAX);
       return;
     }
     if (e.button !== 0) return;
@@ -314,15 +317,27 @@ export class SpaagInterface {
   }
 
   stepDecoys(dt) {
+    // (a contact is only "found" at the normal zoom or tighter: lockFov() is 0 when zoomed out, so nothing is found then)
+    const fovHalf = this.lockFov() / 2;
+    const vhalf = this.size?.w ? Math.atan(Math.tan(fovHalf) * (this.size.h / this.size.w)) : null;
     for (let i = 0; i < this.decoys.length; i++) {
       const d = this.decoys[i];
       for (let k = 0; k < 3; k++) d.pos[k] += d.vel[k] * dt;
+      // a contact the camera has looked at is found out to be a fake: its blip is gone (the radar does not show it again)
+      if (d.found) { d.foundS += dt; if (d.foundS > FOUND_FADE_S) { this.decoys.splice(i, 1); i--; } continue; }
+      if (this.phase === "live" && vhalf != null) {
+        const range = Math.hypot(d.pos[0], d.pos[2]);
+        const dYaw = wrapPi(Math.atan2(d.pos[0], d.pos[2]) - this.yaw);
+        const dEl = Math.atan2(d.pos[1] - CAM_H, range) - this.pitch;
+        if (Math.abs(dYaw) < fovHalf && Math.abs(dEl) < vhalf) { d.found = true; d.foundS = 0; continue; }
+      }
       if (Math.hypot(d.pos[0], d.pos[2]) > RADAR_RANGE * 1.08 || d.pos[1] < 5) this.decoys[i] = this.makeDecoy(d.kind === "lookalike" ? "lookalike" : null, false);
     }
   }
 
   setZoom(z) {
-    z = clamp(z, 1, ZOOM_MAX);
+    z = clamp(z, ZOOM_MIN, ZOOM_MAX);
+    if (Math.abs(z - ZOOM_NORMAL) < 0.03) z = ZOOM_NORMAL;      // (the wheel steps are multiplicative: snap to the normal zoom so it can be hit exactly)
     if (Math.abs(z - this.zoomTo) < 1e-3) return;
     this.zoomTo = z;
     const now = performance.now();
@@ -331,6 +346,10 @@ export class SpaagInterface {
 
   /** The horizontal field of view now (radians): the lens narrows with the zoom. */
   fov() { return 2 * Math.atan(Math.tan(FOV_H / 2) / this.zoom); }
+  /** The lock-on and finding contacts only work at the normal zoom or tighter (the zoom eases towards 1 from below, so a hair under counts). */
+  lockReady() { return this.zoom >= ZOOM_NORMAL - 0.03; }
+  /** The field of view that counts for the lock-on and for finding contacts (the view itself when lockReady). */
+  lockFov() { return this.lockReady() ? this.fov() : 0; }
 
   /** The turret's turning sound follows how fast the aim is turning (rad/s), and the zoom eases towards its target. */
   stepZoomAndSound(dt) {
@@ -368,7 +387,7 @@ export class SpaagInterface {
       const { w: W, h: H } = this.size;
       const B = basis(this.yaw + this.kick.yaw, this.pitch + this.kick.pitch);
       const p = this.project([t.pos[0], t.pos[1] - CAM_H, t.pos[2]], B, (W / 2) / Math.tan(FOV_H / 2) * this.zoom, W, H);
-      inView = !!p && p[0] >= 0 && p[0] <= W && p[1] >= 0 && p[1] <= H;
+      inView = this.lockReady() && !!p && p[0] >= 0 && p[0] <= W && p[1] >= 0 && p[1] <= H;
     }
     this.lockS = inView ? this.lockS + dt : 0;
     this.lockOn = inView && this.lockS >= LOCK_S;
@@ -1228,27 +1247,15 @@ export class SpaagInterface {
       const vs = R / RADAR_RANGE * 12;
       ctx.strokeStyle = `rgba(255,210,90,${(a * 0.8).toFixed(3)})`; ctx.lineWidth = 1.3 * u * 1.8;
       ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + t.vel[0] * vs, by - t.vel[2] * vs); ctx.stroke();
-      ctx.fillStyle = `rgba(255,210,90,${a.toFixed(3)})`;
-      ctx.shadowColor = AMBER; ctx.shadowBlur = 8 * u;
-      ctx.beginPath(); ctx.moveTo(bx, by - 5 * iu); ctx.lineTo(bx + 4 * iu, by); ctx.lineTo(bx, by + 5 * iu); ctx.lineTo(bx - 4 * iu, by); ctx.closePath(); ctx.fill();
-      ctx.shadowBlur = 0;
-      // the icon: above (up arrow) / below (down arrow) / about level with the camera's view
+      // one symbol: triangle up = above where the camera looks, triangle down = below it, diamond = about level with the view
       const el = Math.atan2(t.pos[1] - CAM_H, range);
       const dEl = el - this.pitch;
       const vhalf = Math.atan(Math.tan(this.fov() / 2) * (H / W));
       this.radarIcon = dEl > vhalf ? "up" : dEl < -vhalf ? "down" : "level";
       this.radarDel = dEl;
-      ctx.strokeStyle = ctx.fillStyle = AMBER;
-      ctx.lineWidth = 1.5 * u * 1.8;
-      const ix = bx + (bx > cx ? -13 : 13) * iu, iy = by - 10 * iu;
-      ctx.save();
-      ctx.translate(Math.min(cx + R - 10 * iu, Math.max(cx - R + 10 * iu, ix)), Math.min(cy + R - 12 * iu, Math.max(cy - R + 12 * iu, iy)));
-      ctx.globalAlpha = a;
-      ctx.beginPath();
-      if (this.radarIcon === "up") { ctx.moveTo(0, -6 * iu); ctx.lineTo(5.5 * iu, 4 * iu); ctx.lineTo(-5.5 * iu, 4 * iu); ctx.closePath(); ctx.fill(); }
-      else if (this.radarIcon === "down") { ctx.moveTo(0, 6 * iu); ctx.lineTo(5.5 * iu, -4 * iu); ctx.lineTo(-5.5 * iu, -4 * iu); ctx.closePath(); ctx.fill(); }
-      else { ctx.moveTo(-6 * iu, 0); ctx.lineTo(6 * iu, 0); ctx.stroke(); }
-      ctx.restore();
+      ctx.shadowColor = AMBER; ctx.shadowBlur = 8 * u;
+      this.drawBlip(ctx, bx, by, this.radarIcon, iu * 1.15, `rgba(255,210,90,${a.toFixed(3)})`);
+      ctx.shadowBlur = 0;
     }
     ctx.restore();
     // N marker and the target read-out beside the radar
@@ -1263,6 +1270,16 @@ export class SpaagInterface {
       ];
       lines.forEach(([s, c], i) => this.text(ctx, s, lx, cyN - 12 * u + i * 13 * u, { size: 9, u, color: c }));
     }
+  }
+
+  /** A radar contact: a triangle pointing up (above the camera's view), down (below it) or a diamond (level), centred on (x, y). */
+  drawBlip(ctx, x, y, kind, g, fill) {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    if (kind === "up") { ctx.moveTo(x, y - 6 * g); ctx.lineTo(x + 5.5 * g, y + 4.5 * g); ctx.lineTo(x - 5.5 * g, y + 4.5 * g); }
+    else if (kind === "down") { ctx.moveTo(x, y + 6 * g); ctx.lineTo(x + 5.5 * g, y - 4.5 * g); ctx.lineTo(x - 5.5 * g, y - 4.5 * g); }
+    else { ctx.moveTo(x, y - 5 * g); ctx.lineTo(x + 4.5 * g, y); ctx.lineTo(x, y + 5 * g); ctx.lineTo(x - 4.5 * g, y); }
+    ctx.closePath(); ctx.fill();
   }
 
   /** Noise and the other contacts (drawn under the real target, in the radar's own scaled space, clipped to the scope). */
@@ -1282,21 +1299,15 @@ export class SpaagInterface {
       const x = Math.sin(c.az) * c.r * rs, y = -Math.cos(c.az) * c.r * rs, z = c.s * iu;
       ctx.fillRect(x - z / 2, y - z / 2, z, z);
     }
-    // a hash of random pixels over the whole scope (a new picture every few frames, so it crawls)
-    const frame = Math.floor(sec * 14);
-    if (frame !== this.rnFrame) {
-      this.rnFrame = frame;
-      this.rnDots = Array.from({ length: 60 }, () => { const a = rand(0, TAU), r = Math.sqrt(Math.random()) * R; return [Math.cos(a) * r, Math.sin(a) * r, rand(0.08, 0.26)]; });
-    }
-    for (const [x, y, a] of this.rnDots) { ctx.fillStyle = `rgba(220,224,228,${a.toFixed(3)})`; ctx.fillRect(x, y, 1.1 * iu, 1.1 * iu); }
     // the other contacts
     const vhalf = Math.atan(Math.tan(this.fov() / 2) * (H / W));
+    this.viewVHalf = vhalf;
     for (const d of this.decoys) {
       const range = Math.hypot(d.pos[0], d.pos[2]);
       const bx = d.pos[0] * rs, by = -d.pos[2] * rs;
       const s = since(Math.atan2(d.pos[0], d.pos[2]));
       const flick = 0.78 + 0.22 * Math.sin(sec * (3 + d.flick * 6) + d.ph);
-      const a = d.alpha * DECOY_DIM * flick * blipFade(s);
+      const a = d.alpha * DECOY_DIM * flick * blipFade(s) * (d.found ? Math.max(0, 1 - d.foundS / FOUND_FADE_S) : 1);
       const edge = clamp((1.06 * RADAR_RANGE - range) / (0.1 * RADAR_RANGE), 0, 1);
       if (a * edge < 0.03) continue;
       const aa = a * edge;
@@ -1304,22 +1315,9 @@ export class SpaagInterface {
         ctx.strokeStyle = `rgba(255,210,90,${(aa * 0.75).toFixed(3)})`; ctx.lineWidth = 1.1 * u * 1.8 * Math.max(0.6, d.size);
         ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(bx + d.vel[0] * rs * 12, by - d.vel[2] * rs * 12); ctx.stroke();
       }
-      ctx.fillStyle = `rgba(255,210,90,${aa.toFixed(3)})`;
-      const w = 4 * iu * d.size, h = 5 * iu * d.size;
-      ctx.beginPath(); ctx.moveTo(bx, by - h); ctx.lineTo(bx + w, by); ctx.lineTo(bx, by + h); ctx.lineTo(bx - w, by); ctx.closePath(); ctx.fill();
-      if (d.icon) {
-        const dEl = Math.atan2(d.pos[1] - CAM_H, range) - this.pitch;
-        const kind = dEl > vhalf ? "up" : dEl < -vhalf ? "down" : "level";
-        const ix = bx + (bx > 0 ? -13 : 13) * iu * d.size, iy = by - 10 * iu * d.size, g = iu * d.size;
-        ctx.save();
-        ctx.translate(clamp(ix, -R + 10 * iu, R - 10 * iu), clamp(iy, -R + 12 * iu, R - 12 * iu));
-        ctx.globalAlpha = aa; ctx.strokeStyle = ctx.fillStyle = AMBER; ctx.lineWidth = 1.5 * u * 1.8 * Math.max(0.6, d.size);
-        ctx.beginPath();
-        if (kind === "up") { ctx.moveTo(0, -6 * g); ctx.lineTo(5.5 * g, 4 * g); ctx.lineTo(-5.5 * g, 4 * g); ctx.closePath(); ctx.fill(); }
-        else if (kind === "down") { ctx.moveTo(0, 6 * g); ctx.lineTo(5.5 * g, -4 * g); ctx.lineTo(-5.5 * g, -4 * g); ctx.closePath(); ctx.fill(); }
-        else { ctx.moveTo(-6 * g, 0); ctx.lineTo(6 * g, 0); ctx.stroke(); }
-        ctx.restore();
-      }
+      // one symbol: the shape says where it is against the camera's view (triangle up = above, triangle down = below, diamond = level)
+      const dEl = Math.atan2(d.pos[1] - CAM_H, range) - this.pitch;
+      this.drawBlip(ctx, bx, by, dEl > vhalf ? "up" : dEl < -vhalf ? "down" : "level", iu * 1.15 * d.size, `rgba(255,210,90,${aa.toFixed(3)})`);
     }
     ctx.restore();
   }

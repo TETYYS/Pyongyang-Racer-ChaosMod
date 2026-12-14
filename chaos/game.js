@@ -61,6 +61,14 @@ export class Game {
   }
 
   /**
+   * One strong kick for the player's car, 15 degrees above the horizon, forward (tools/carphysics.py, launch): `power` is the speed added, as a
+   * multiple of the car's base top speed. Applied at the end of the next VelocityControl; the car then flies until it lands.
+   */
+  launchCar(power) {
+    return this.setPhysics("launch", power);
+  }
+
+  /**
    * Free camera (tools/carphysics.py, camFree): the camera stands at `pos` and looks at `look` ({ x, y, z } each), whatever the car does,
    * from the next frame on and until releaseFreeCamera(). Call it every frame to move it. Works on a paused game (which keeps the high
    * frame rate meanwhile).
@@ -196,6 +204,14 @@ export class Game {
    */
   spawnBarrel(dist, side = 0) {
     return this.bridge.call(`${PATHS.physics}::spawnBarrel`, [dist, side]) === true;
+  }
+
+  /**
+   * The HUD fuel gauge's barrel picture: on = true swaps it for a lightning bolt (electric car), false puts the barrel back.
+   * Idempotent; the HUD rebuilds the gauge now and then (new race, info pop-up), so callers repeat it while it matters.
+   */
+  setOilIcon(on) {
+    return this.bridge.call(`${PATHS.physics}::setOilIcon`, [!!on]) === true;
   }
 
   /** Hides every barrel spawnBarrel() made that hasn't been collected. */

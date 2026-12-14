@@ -30,6 +30,7 @@ PATCH_INPUTS = [os.path.join(ROOT, "PYracer.swf"),
                 os.path.join(ROOT, "tools", "endscreen-art", "bitmap_190.png"),
                 os.path.join(ROOT, "tools", "endscreen-art", "retry_button.png"),
                 os.path.join(ROOT, "tools", "loadspeed.py"),
+                os.path.join(ROOT, "tools", "memory.py"),
                 os.path.join(ROOT, "tools", "tracks.py"),
                 os.path.join(ROOT, "info.txt")]
 

@@ -54,15 +54,15 @@ const LATE_MS = 120;               // a backfire later than this when its turn c
 // The exhaust, in the car's own frame, in game units: behind the middle of the car, sideways (+ = the player's left) and up from the ground.
 // The stock car is 348 long (rear panel 174 behind its middle, tail pipe height 24-43). The bus (double-decker-bus.js) ends 140 behind it.
 // The Chinese import has no exhaust, so it does not backfire.
-const EXHAUST = { car: { back: 182, lat: 30, up: 30 }, bus: { back: 148, lat: 40, up: 34 } };
-const FLAME_PAL = [0xfff1a8, 0xffa51f, 0xff5a0f];   // pipe end, middle, tip
+export const EXHAUST = { car: { back: 182, lat: 30, up: 30 }, bus: { back: 148, lat: 40, up: 34 } };
+export const FLAME_PAL = [0xfff1a8, 0xffa51f, 0xff5a0f];   // pipe end, middle, tip (also used by NOS Nitro's flame)
 
 /**
  * One flame tongue from the origin along `dir` (unit), as rings that narrow to a point, coloured in bands along its length: hot
  * yellow at the pipe through orange to red at the tip (palette indexes 0, 1, 2). One surface rather than nested cones, because the
  * renderer sorts triangles painter-style and an inner cone would just be hidden by the outer one.
  */
-function tongue(verts, tris, dir, r, len, sides = 6) {
+export function tongue(verts, tris, dir, r, len, sides = 6) {
   const up = Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
   const u = [dir[1] * up[2] - dir[2] * up[1], dir[2] * up[0] - dir[0] * up[2], dir[0] * up[1] - dir[1] * up[0]];
   const ul = Math.hypot(...u); u[0] /= ul; u[1] /= ul; u[2] /= ul;
@@ -103,7 +103,7 @@ function backfireMesh() {
 const setProp = (ctx, n, prop, v) => ctx.bridge.set(`${PHYS}::props.${n}.${prop}`, v);
 
 /** Player's pose from the wheels, which the game keeps in step with the car: middle, heading (unit) and the way to its left. */
-function carFrame(ctx) {
+export function carFrame(ctx) {
   const { bridge, game } = ctx;
   const w = (name) => [bridge.num(game.player(`m_${name}WheelLoc.x`)), bridge.num(game.player(`m_${name}WheelLoc.z`))];
   const fl = w("FL"), fr = w("FR"), bl = w("BL"), br = w("BR");
@@ -121,7 +121,7 @@ function carFrame(ctx) {
   };
 }
 
-function exhaustSpec(ctx) {
+export function exhaustSpec(ctx) {
   const { bridge, game, engine } = ctx;
   if (bridge.get(game.player("chaosPhys.bodyOn")) !== true) return EXHAUST.car;      // the stock car
   const ids = engine?.active?.map((a) => a.effect.id) ?? [];
