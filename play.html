@@ -360,6 +360,7 @@
         showMessage("<strong>Failed to load the game.</strong><div>" + String(e) + "</div>" +
           "<div>Build it with <code>python tools/patch.py</code>.</div>");
       });
+      import("./chaos/wasd.js").catch(function (e) { console.error("[wasd] failed to load", e); });   // W/A/S/D steer like the arrows
       import("./chaos/main.js").then(function (m) {
         return m.startChaos(player, {
           hud: document.getElementById("chaos-hud"),

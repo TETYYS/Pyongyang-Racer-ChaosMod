@@ -6,7 +6,7 @@
 //   camera leaves the chase view and stands behind him looking along the launcher - so you can aim ANYWHERE round the car, also behind it -
 //   with a crosshair in the middle of the picture, and the mouse swings the launcher round (AZ) and up / down (EL_MIN .. EL_MAX). The aim is
 //   relative to the car, so it turns with it. The moment you let go the camera goes back to the chase view and he ducks in (the launcher
-//   stays where it was). The keys A / D and W / S also move it, and bring him out for a moment. The HUD in the corner is
+//   stays where it was). F fires and brings him out for a moment. The HUD in the corner is
 //   a launcher icon, the number of grenades left and "[right click]" below it (the icon dims while he reloads).
 //   In First Person the aiming camera is his eyes instead (his head is hidden so it does not fill the picture; the launcher is in front of
 //   you) and there is no crosshair; the man is not shown at all while you are not aiming, as the car is not either.
@@ -49,13 +49,12 @@ const GRENADE_SCALE = 12;
 const EL_MIN = PITCHES[0], EL_MAX = PITCHES[PITCHES.length - 1];
 const AZ_DEFAULT = 90 * D2R, EL_DEFAULT = 15 * D2R;   // azimuth from the car's nose, clockwise (90 = straight out of the right side)
 const AZ_TURN = 3.5, EL_TURN = 2.6;             // rad/s: how fast the man swings the launcher to a key-made aim (the mouse's is at once)
-const KEY_RATE = 1.5;                           // rad/s with the keys
 const MOUSE_SENS = 0.0032;                      // rad per pixel of mouse movement
 // The aiming camera: behind the man (CAM_BACK along the launcher, CAM_UP above his hips), looking the way the launcher points.
 const CAM_BACK = 380, CAM_UP = 230, CAM_LOOK = 3000, CAM_GROUND = 70;
 const EYE_FWD = 14;                             // First Person: the camera is this far in front of his eyes, along the aim
 const TICK_MS = 1000 / 12;                      // one game tick
-const QUICK_MS = 900;                           // the keys (A D W S, F) bring him out for this long, without the right button
+const QUICK_MS = 900;                           // the fire key (F) brings him out for this long, without the right button
 // He leans out of the LEFT window of the car (and points the launcher over the car's roof, to the right): his hips are SEAT_F in front of the
 // car's middle, SEAT_LEFT to its left and at `hip` over the car's origin.
 const SEAT_F = 22;
@@ -67,7 +66,6 @@ const TRAIL_MS = 45;
 const END_DELAY_MS = 700;                       // after the last grenade, before he ducks in
 const KEEP_MS = 60000;                          // the effect's clock is held at this much time left for as long as it has grenades
 const FIRE_KEYS = ["KeyF"];
-const AIM_KEYS = ["KeyA", "KeyD", "KeyW", "KeyS"];
 
 let loading = null;                             // { head, error } - shared by every activation
 function ensureAssets() {
@@ -89,7 +87,7 @@ const stageEl = () => document.getElementById("stage") || document.body;
  * opening for as long as the effect runs.
  */
 function attachInput(ctx) {
-  const inp = { aiming: false, left: false, dx: 0, dy: 0, moved: 0, aimMs: 0, warned: false, keys: new Set(), fire: 0, quick: 0, off: [], cross: makeCrosshair() };
+  const inp = { aiming: false, left: false, dx: 0, dy: 0, moved: 0, aimMs: 0, warned: false, fire: 0, quick: 0, off: [], cross: makeCrosshair() };
   const stage = stageEl();
   const lock = () => { try { const r = stage.requestPointerLock?.(); r?.catch?.(() => {}); } catch (e) { /* not allowed: the pointer moves as it is */ } };
   const unlock = () => { try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) { /* not locked */ } };
@@ -136,11 +134,10 @@ function attachInput(ctx) {
   on(window, "contextmenu", (e) => { if (over(e)) { e.preventDefault(); e.stopImmediatePropagation(); } });
   on(window, "keydown", (e) => {
     if (typing(e) || e.ctrlKey || e.altKey || e.metaKey) return;
-    if (AIM_KEYS.includes(e.code)) { inp.keys.add(e.code); inp.quick = QUICK_MS; }
-    else if (FIRE_KEYS.includes(e.code) && !e.repeat) { inp.fire++; inp.quick = QUICK_MS; }
+    // (no keyboard aiming: A D W S drive the car, see chaos/wasd.js)
+    if (FIRE_KEYS.includes(e.code) && !e.repeat) { inp.fire++; inp.quick = QUICK_MS; }
   });
-  on(window, "keyup", (e) => { inp.keys.delete(e.code); });
-  on(window, "blur", () => { inp.keys.clear(); setAiming(false); });
+  on(window, "blur", () => setAiming(false));
   inp.off.push(() => { setAiming(false); inp.cross.remove(); });
   return inp;
 }
@@ -442,15 +439,10 @@ function stepAim(ctx, dt) {
     inp.aimMs += dt;
     if (!inp.warned && inp.aimMs > 1500 && !inp.moved) { inp.warned = true; ctx.log?.("aiming, but no mouse movement has been received"); }
   }
-  // the mouse (while aiming): right = clockwise (round to the right), up = up; the keys too, any time. The azimuth is not limited: all round the car.
+  // the mouse (while aiming): right = clockwise (round to the right), up = up. The azimuth is not limited: all round the car.
   state.azWant += inp.dx * MOUSE_SENS;
   state.elWant -= inp.dy * MOUSE_SENS;
   inp.dx = inp.dy = 0;
-  const k = KEY_RATE * ds;
-  if (inp.keys.has("KeyA")) state.azWant -= k;
-  if (inp.keys.has("KeyD")) state.azWant += k;
-  if (inp.keys.has("KeyW")) state.elWant += k;
-  if (inp.keys.has("KeyS")) state.elWant -= k;
   state.elWant = clamp(state.elWant, EL_MIN, EL_MAX);
   if (inp.aiming) {                                  // (the camera is on the launcher: no lag between the mouse and the crosshair)
     state.az = state.azWant; state.el = state.elWant;
